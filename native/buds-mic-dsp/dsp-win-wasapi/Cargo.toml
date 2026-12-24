@@ -1,0 +1,9 @@
+[package]
+name = "dsp-win-wasapi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Windows WASAPI Bluetooth hot-swap audio engine for Galaxy Buds Studio (Phase 1 stub)."
+
+[dependencies]
+dsp-core = { path = "../dsp-core" }

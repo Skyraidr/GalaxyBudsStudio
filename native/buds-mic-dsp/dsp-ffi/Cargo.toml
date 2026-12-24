@@ -1,0 +1,17 @@
+[package]
+name = "dsp-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "C ABI and Android JNI bridge for Galaxy Buds Studio native DSP (Phase 1 stub)."
+
+[lib]
+name = "buds_mic_dsp"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+android-jni = []
+
+[dependencies]
+dsp-core = { path = "../dsp-core" }
