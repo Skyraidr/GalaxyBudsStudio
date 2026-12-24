@@ -1,17 +1,22 @@
 //! Windows CoreAudio (`IMMDeviceEnumerator`, `IPropertyStore`) endpoint enumeration,
-//! Galaxy Buds / virtual cable heuristics, default-render hijack detection, and SysFx inspection.
+//! Galaxy Buds / virtual cable heuristics, default-render (`eConsole` + `eCommunications`)
+//! hijack detection, and SysFx inspection with read-only `HKLM\...\MMDevices\Audio\Capture\{id}\FxProperties` fallback.
 
 #![cfg(windows)]
 
 use wasapi::{Device, DeviceEnumerator, Direction, Role};
+use windows::core::{GUID, PCWSTR};
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::System::Com::STGM_READ;
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD,
+    REG_SZ, REG_VALUE_TYPE,
+};
 use windows::Win32::System::Variant::{VT_LPWSTR, VT_UI4};
-use windows::core::GUID;
 
 use crate::state_machine::{
-    classify_galaxy_buds, classify_virtual_cable, AudioEndpointInfo, EndpointDirection,
-    WasapiEnumerationResult,
+    classify_galaxy_buds, classify_virtual_cable, extract_mmdevice_guid, AudioEndpointInfo,
+    EndpointDirection, WasapiEnumerationResult,
 };
 
 /// `PKEY_AudioEndpoint_Disable_SysFx`: `{1da5d803-d492-4edd-8c23-e0c0ffee7f0e}, 5`
@@ -39,30 +44,115 @@ const PKEY_COMPOSITEFX_MODE_EFFECT_CLSID: PROPERTYKEY = PROPERTYKEY {
     pid: 14,
 };
 
-/// Inspects an endpoint's `IPropertyStore` for `PKEY_AudioEndpoint_Disable_SysFx` and
-/// registered Windows Voice Clarity / OEM audio enhancement APOs.
+fn to_wide_nul(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(core::iter::once(0)).collect()
+}
+
+/// Read-only `KEY_READ` fallback inspecting
+/// `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture\{id}\FxProperties`
+/// for `PKEY_AudioEndpoint_Disable_SysFx` (`{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5`) and
+/// Windows Voice Clarity / ModeEffect / EndpointEffect APO CLSIDs.
+pub fn inspect_fxproperties_registry(endpoint_id: &str) -> Option<bool> {
+    let guid = extract_mmdevice_guid(endpoint_id)?;
+    let subkey = format!(
+        "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\Capture\\{guid}\\FxProperties"
+    );
+    let subkey_w = to_wide_nul(&subkey);
+
+    let mut hkey = HKEY::default();
+    let open_res = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(subkey_w.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        )
+    };
+    if open_res.is_err() {
+        return None;
+    }
+
+    let result = inspect_fxproperties_hkey(hkey);
+    let _ = unsafe { RegCloseKey(hkey) };
+    result
+}
+
+fn inspect_fxproperties_hkey(hkey: HKEY) -> Option<bool> {
+    // 1. Check PKEY_AudioEndpoint_Disable_SysFx (`{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5`)
+    let disable_key = to_wide_nul("{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5");
+    let mut val_type = REG_VALUE_TYPE::default();
+    let mut dword_val = 0u32;
+    let mut cb = core::mem::size_of::<u32>() as u32;
+    let q = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(disable_key.as_ptr()),
+            None,
+            Some(&mut val_type),
+            Some((&mut dword_val as *mut u32).cast::<u8>()),
+            Some(&mut cb),
+        )
+    };
+    if q.is_ok() && val_type == REG_DWORD {
+        // 1 = ENDPOINT_SYSFX_DISABLED, 0 = ENDPOINT_SYSFX_ENABLED
+        return Some(dword_val == 0);
+    }
+
+    // 2. Fallback: check whether any ModeEffect / EndpointEffect / CompositeFX APO CLSID is present.
+    for value_name in [
+        "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},6",
+        "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},7",
+        "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},14",
+        "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},15",
+    ] {
+        let name_w = to_wide_nul(value_name);
+        let mut vt = REG_VALUE_TYPE::default();
+        let mut len = 0u32;
+        let qr = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(name_w.as_ptr()),
+                None,
+                Some(&mut vt),
+                None,
+                Some(&mut len),
+            )
+        };
+        if qr.is_ok() && len > 2 && (vt == REG_SZ || vt.0 == 7 /* REG_MULTI_SZ */) {
+            return Some(true);
+        }
+    }
+
+    None
+}
+
+/// Inspects an endpoint's `IPropertyStore` AND read-only `HKLM\...\FxProperties` registry subkey
+/// for `PKEY_AudioEndpoint_Disable_SysFx` and Windows Voice Clarity / OEM audio enhancement APOs.
 ///
-/// Returns `true` when Windows audio enhancements / SysFx are active on the endpoint
-/// (warning the user of potential double-denoising on top of Mic Studio).
+/// Returns `true` when Windows audio enhancements / SysFx are active on the endpoint.
 pub fn inspect_endpoint_sysfx_enabled(device: &Device) -> bool {
+    // Prefer the authoritative read-only FxProperties registry subkey when accessible (Windows 11
+    // stores PKEY_AudioEndpoint_Disable_SysFx and Voice Clarity APO bindings under FxProperties).
+    if let Ok(id) = device.get_id() {
+        if let Some(enabled) = inspect_fxproperties_registry(&id) {
+            return enabled;
+        }
+    }
+
+    // Fallback to COM IMMDevice::OpenPropertyStore(STGM_READ).
     let imm = device.as_immdevice();
     let Ok(store) = (unsafe { imm.OpenPropertyStore(STGM_READ) }) else {
         return false;
     };
 
-    // Check explicit Disable_SysFx flag first (`1` = disabled, `0` = enabled).
     if let Ok(pv) = unsafe { store.GetValue(&PKEY_AUDIOENDPOINT_DISABLE_SYSFX) } {
         if pv.vt() == VT_UI4 {
             let disabled = u32::try_from(&pv).unwrap_or(0);
-            if disabled != 0 {
-                return false;
-            }
-            return true;
+            return disabled == 0;
         }
     }
 
-    // Fallback: if Disable_SysFx is not explicitly set to 1, check whether a mode/endpoint APO
-    // (e.g., Windows Voice Clarity or OEM noise suppression) is attached to the endpoint.
     for key in [
         &PKEY_FX_MODE_EFFECT_CLSID,
         &PKEY_FX_ENDPOINT_EFFECT_CLSID,
@@ -70,8 +160,7 @@ pub fn inspect_endpoint_sysfx_enabled(device: &Device) -> bool {
     ] {
         if let Ok(pv) = unsafe { store.GetValue(key) } {
             if pv.vt() == VT_LPWSTR {
-                let s = pv.to_string();
-                if !s.trim().is_empty() {
+                if !pv.to_string().trim().is_empty() {
                     return true;
                 }
             } else if !pv.is_empty() {
@@ -81,6 +170,31 @@ pub fn inspect_endpoint_sysfx_enabled(device: &Device) -> bool {
     }
 
     false
+}
+
+/// Checks whether EITHER the `eConsole` (default playback) OR `eCommunications` (default call
+/// playback) render device is currently a virtual audio cable (e.g. VB-Cable `CABLE Input`).
+pub fn is_default_render_virtual_cable(enumerator: &DeviceEnumerator) -> (bool, String) {
+    let console_name = enumerator
+        .get_default_device_for_role(Direction::Render, Role::Console)
+        .and_then(|d| d.get_friendlyname())
+        .unwrap_or_default();
+    let comms_name = enumerator
+        .get_default_device_for_role(Direction::Render, Role::Communications)
+        .and_then(|d| d.get_friendlyname())
+        .unwrap_or_default();
+
+    let console_hijacked = classify_virtual_cable(&console_name);
+    let comms_hijacked = classify_virtual_cable(&comms_name);
+
+    let chosen_name = if console_hijacked {
+        console_name
+    } else if comms_hijacked {
+        comms_name
+    } else {
+        console_name
+    };
+    (console_hijacked || comms_hijacked, chosen_name)
 }
 
 /// Queries the endpoint's mix format `(sample_rate_hz, channels)` via `IAudioClient::GetMixFormat()`
@@ -110,19 +224,14 @@ pub fn enumerate_endpoints() -> WasapiEnumerationResult {
         .and_then(|d| d.get_id())
         .ok();
 
-    let default_render_dev = enumerator
-        .get_default_device_for_role(Direction::Render, Role::Multimedia)
+    let default_render_id = enumerator
+        .get_default_device_for_role(Direction::Render, Role::Console)
         .or_else(|_| enumerator.get_default_device(Direction::Render))
+        .and_then(|d| d.get_id())
         .ok();
 
-    let default_render_id = default_render_dev
-        .as_ref()
-        .and_then(|d| d.get_id().ok());
-    let default_render_name = default_render_dev
-        .as_ref()
-        .and_then(|d| d.get_friendlyname().ok())
-        .unwrap_or_default();
-    let default_render_is_virtual_cable = classify_virtual_cable(&default_render_name);
+    let (default_render_is_virtual_cable, default_render_name) =
+        is_default_render_virtual_cable(&enumerator);
 
     let mut endpoints = Vec::new();
 
@@ -244,7 +353,7 @@ pub fn resolve_render_device(
     }
 
     enumerator
-        .get_default_device_for_role(Direction::Render, Role::Multimedia)
+        .get_default_device_for_role(Direction::Render, Role::Console)
         .or_else(|_| enumerator.get_default_device(Direction::Render))
         .ok()
 }

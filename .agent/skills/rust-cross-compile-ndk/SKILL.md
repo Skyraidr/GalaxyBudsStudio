@@ -31,15 +31,15 @@ Use this skill when building, testing, or packaging the Rust DSP workspace (`nat
 cargo test --manifest-path native/buds-mic-dsp/Cargo.toml --workspace
 ```
 
-### Build Windows Native DLL (`dsp-ffi`)
+### Build Windows Native DLL (`dsp-ffi` with `win-wasapi,rnnoise,gtcrn`)
 ```powershell
-cargo build --manifest-path native/buds-mic-dsp/Cargo.toml -p dsp-ffi --release --target x86_64-pc-windows-msvc
+cargo build --manifest-path native/buds-mic-dsp/Cargo.toml -p dsp-ffi --release --target x86_64-pc-windows-msvc --features win-wasapi,rnnoise,gtcrn
 ```
 
-### Build Android JNI `.so` Libraries (`dsp-ffi` with Android feature)
+### Build Android JNI `.so` Libraries (`dsp-ffi` with `rnnoise,gtcrn,android-jni`, excluding `win-wasapi`)
 ```powershell
 Push-Location native/buds-mic-dsp
-cargo ndk -t arm64-v8a -t armeabi-v7a -o ../../android-shizuku-audio/userservice/src/main/jniLibs build -p dsp-ffi --release --no-default-features --features android-jni
+cargo ndk -t arm64-v8a -t armeabi-v7a -o ../../android-shizuku-audio/userservice/src/main/jniLibs build -p dsp-ffi --release --no-default-features --features rnnoise,gtcrn,android-jni
 Pop-Location
 ```
 

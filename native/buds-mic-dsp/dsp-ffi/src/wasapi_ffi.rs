@@ -421,6 +421,19 @@ mod tests {
                 BUDS_DSP_FALLBACK_RNNOISE
             );
 
+            // Existing corrupt/dummy .onnx file must ALSO return explicit FallbackToRnnoise
+            // synchronously (proving ONNX load ran off-thread rather than blindly checking exists()).
+            let tmp_path = std::env::temp_dir().join("buds_wasapi_dummy_gtcrn.onnx");
+            std::fs::write(&tmp_path, b"not-a-valid-onnx-graph").unwrap();
+            let tmp_str = tmp_path.to_string_lossy();
+            let rc_dummy = buds_wasapi_engine_load_gtcrn_model(
+                h,
+                tmp_str.as_bytes().as_ptr(),
+                tmp_str.len(),
+            );
+            let _ = std::fs::remove_file(&tmp_path);
+            assert_eq!(rc_dummy, BUDS_DSP_FALLBACK_RNNOISE);
+
             assert_eq!(buds_wasapi_engine_stop(h), BUDS_DSP_OK);
             buds_wasapi_engine_destroy(h);
         }

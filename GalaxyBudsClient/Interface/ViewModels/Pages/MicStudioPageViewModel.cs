@@ -250,23 +250,44 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
             CaptureEndpoints.Add(ep);
 
         RenderEndpoints.Clear();
-        MonitorEndpoints.Clear();
         foreach (var ep in scan.RenderEndpoints)
-        {
             RenderEndpoints.Add(ep);
-            if (!ep.IsVirtualCable)
-                MonitorEndpoints.Add(ep);
-        }
 
         SelectedCaptureEndpoint = PickRecommendedCapture(scan.CaptureEndpoints, _settings.CaptureDeviceId);
         SelectedRenderEndpoint = PickRecommendedRender(scan.RenderEndpoints, _settings.RenderDeviceId);
-        SelectedMonitorEndpoint = !string.IsNullOrWhiteSpace(_settings.MonitorDeviceId)
-            ? MonitorEndpoints.FirstOrDefault(e => e.Id == _settings.MonitorDeviceId) ?? MonitorEndpoints.FirstOrDefault(e => e.IsDefault)
-            : MonitorEndpoints.FirstOrDefault(e => e.IsDefault) ?? MonitorEndpoints.FirstOrDefault();
+        RebuildMonitorEndpoints();
 
         HasVirtualCableDetected = scan.RenderEndpoints.Any(e => e.IsVirtualCable);
         IsDefaultRenderHijackedByVirtualCable = scan.DefaultRenderIsVirtualCable;
         IsSysFxDoubleDenoiseWarningActive = SelectedCaptureEndpoint?.SysFxEnabled == true;
+    }
+
+    /// <summary>
+    /// Rebuilds the Local Monitor output list while enforcing the acoustic loopback guard:
+    /// excludes virtual cables (e.g. `CABLE Input`) AND the currently selected Virtual Mic render endpoint.
+    /// </summary>
+    private void RebuildMonitorEndpoints()
+    {
+        var activeRenderId = SelectedRenderEndpoint?.Id;
+        var preferredMonitorId = SelectedMonitorEndpoint?.Id ?? _settings.MonitorDeviceId;
+
+        MonitorEndpoints.Clear();
+        foreach (var ep in RenderEndpoints)
+        {
+            if (ep.IsVirtualCable)
+                continue;
+            if (!string.IsNullOrEmpty(activeRenderId) &&
+                string.Equals(ep.Id, activeRenderId, StringComparison.Ordinal))
+                continue;
+            MonitorEndpoints.Add(ep);
+        }
+
+        SelectedMonitorEndpoint = !string.IsNullOrWhiteSpace(preferredMonitorId)
+            ? MonitorEndpoints.FirstOrDefault(e => string.Equals(e.Id, preferredMonitorId, StringComparison.Ordinal))
+              ?? MonitorEndpoints.FirstOrDefault(e => e.IsDefault)
+              ?? MonitorEndpoints.FirstOrDefault()
+            : MonitorEndpoints.FirstOrDefault(e => e.IsDefault)
+              ?? MonitorEndpoints.FirstOrDefault();
     }
 
     public void ToggleEngine()
@@ -288,7 +309,12 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
             ApplyGtcrnModelPath(GtcrnModelPath);
         }
 
-        var monitorId = MonitorEnabled ? SelectedMonitorEndpoint?.Id : null;
+        var monitorCandidate = MonitorEnabled ? SelectedMonitorEndpoint : null;
+        var monitorId = monitorCandidate != null
+                        && !monitorCandidate.IsVirtualCable
+                        && !string.Equals(monitorCandidate.Id, SelectedRenderEndpoint?.Id, StringComparison.Ordinal)
+            ? monitorCandidate.Id
+            : null;
         var started = _audioHost.Start(SelectedCaptureEndpoint?.Id, SelectedRenderEndpoint?.Id, monitorId);
         IsEngineRunning = started;
         EngineStateLabel = started ? "Running" : "Failed to Start (Check Audio Endpoints)";
@@ -592,6 +618,7 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
                 break;
             case nameof(SelectedRenderEndpoint):
                 _settings.RenderDeviceId = SelectedRenderEndpoint?.Id;
+                RebuildMonitorEndpoints();
                 break;
             case nameof(SelectedMonitorEndpoint):
                 _settings.MonitorDeviceId = SelectedMonitorEndpoint?.Id;

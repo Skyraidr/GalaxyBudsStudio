@@ -18,6 +18,11 @@ pub const UNDERRUN_FADEOUT_SAMPLES_48K: usize = 240;
 pub const HOTSWAP_FADEIN_SAMPLES_48K: usize = 480;
 /// Canonical virtual-mic render sample rate (48 kHz).
 pub const RENDER_SAMPLE_RATE_HZ: u32 = 48_000;
+/// Bounded render ringbuf target jitter watermark (~25 ms at 48 kHz = 1200 samples).
+pub const RINGBUF_TARGET_JITTER_SAMPLES_48K: usize = 1_200;
+/// High-water drift clamp (~30 ms at 48 kHz = 1440 samples); excess samples are trimmed cleanly
+/// so BT-to-VB-Cable crystal clock drift can never grow end-to-end voice latency unboundedly.
+pub const RINGBUF_HIGH_WATERMARK_SAMPLES_48K: usize = 1_440;
 
 /// Lifecycle state for the decoupled capture/render WASAPI engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +190,17 @@ pub fn nearest_supported_dsp_rate(sample_rate_hz: u32) -> u32 {
     }
 }
 
+/// Extracts the trailing `{GUID}` subkey name from a Windows MMDevice endpoint ID
+/// (e.g. `"{0.0.1.00000000}.{12345678-...}"` -> `"{12345678-...}"`).
+pub fn extract_mmdevice_guid(endpoint_id: &str) -> Option<&str> {
+    let candidate = endpoint_id.rsplit('.').next()?.trim();
+    if candidate.starts_with('{') && candidate.ends_with('}') && candidate.len() > 2 {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
 /// Checks if an HRESULT corresponds to a hot-swap recoverable WASAPI device invalidation.
 #[inline]
 pub fn is_device_invalidated_hresult(hr: u32) -> bool {
@@ -248,6 +264,7 @@ pub struct RenderUnderrunSmoother {
     last_sample: f32,
     in_underrun: bool,
     underrun_events: u32,
+    drift_trimmed_samples: u64,
 }
 
 impl RenderUnderrunSmoother {
@@ -259,6 +276,7 @@ impl RenderUnderrunSmoother {
             last_sample: 0.0,
             in_underrun: false,
             underrun_events: 0,
+            drift_trimmed_samples: 0,
         }
     }
 
@@ -268,8 +286,34 @@ impl RenderUnderrunSmoother {
     }
 
     #[inline]
+    pub fn drift_trimmed_samples(&self) -> u64 {
+        self.drift_trimmed_samples
+    }
+
+    #[inline]
     pub fn is_in_underrun(&self) -> bool {
         self.in_underrun
+    }
+
+    /// Enforces a bounded ~25–30 ms jitter watermark on the render SPSC `ringbuf` to counter
+    /// Bluetooth-to-VB-Cable clock drift without allocating or blocking.
+    /// Returns the number of excess oldest samples trimmed.
+    #[inline]
+    pub fn clamp_clock_drift<C: Consumer<Item = f32> + ringbuf::traits::Observer>(
+        &mut self,
+        consumer: &mut C,
+        high_watermark_samples: usize,
+        target_samples: usize,
+    ) -> usize {
+        let occupied = consumer.occupied_len();
+        if occupied > high_watermark_samples && high_watermark_samples > target_samples {
+            let excess = occupied - target_samples;
+            let skipped = consumer.skip(excess);
+            self.drift_trimmed_samples = self.drift_trimmed_samples.saturating_add(skipped as u64);
+            skipped
+        } else {
+            0
+        }
     }
 
     /// Fills `out_mono` from `consumer` without blocking or allocating.

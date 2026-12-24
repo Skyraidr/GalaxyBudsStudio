@@ -126,6 +126,36 @@ public class MicStudioPhase3Tests
         vm.HasVirtualCableDetected.Should().BeTrue();
         vm.IsDefaultRenderHijackedByVirtualCable.Should().BeTrue();
         vm.IsSysFxDoubleDenoiseWarningActive.Should().BeTrue();
+        vm.MonitorEndpoints.Should().NotContain(e => e.Id == "ren-vbcable",
+            "Local Monitor must exclude VB-Cable / selected Virtual Mic render sink to prevent loopback");
+    }
+
+    [Test]
+    public void LocalMonitorDropdown_ExcludesCurrentlySelectedRenderEndpointEvenIfNotTaggedVirtualCable()
+    {
+        var host = new FakeAudioHost
+        {
+            ScanResult = new MicStudioEndpointScan(
+                CaptureEndpoints:
+                [
+                    new MicStudioAudioEndpoint("cap-buds4", "Galaxy Buds4 Pro", AudioEndpointDirection.Capture, true, 32_000, 1, true, false, false)
+                ],
+                RenderEndpoints:
+                [
+                    new MicStudioAudioEndpoint("ren-custom-sink", "Custom Audio Sink", AudioEndpointDirection.Render, false, 48_000, 2, false, false, false),
+                    new MicStudioAudioEndpoint("ren-headphones", "Headphones (DAC)", AudioEndpointDirection.Render, true, 48_000, 2, false, false, false)
+                ],
+                DefaultRenderIsVirtualCable: false)
+        };
+
+        using var watcher = new FakeProfileWatcher();
+        using var vm = new MicStudioPageViewModel(host, watcher, new MicStudioSettings(), []);
+
+        // User picks "ren-custom-sink" as the Virtual Mic Output sink:
+        vm.SelectedRenderEndpoint = vm.RenderEndpoints.Single(e => e.Id == "ren-custom-sink");
+
+        vm.MonitorEndpoints.Select(e => e.Id).Should().Equal("ren-headphones");
+        vm.SelectedMonitorEndpoint!.Id.Should().Be("ren-headphones");
     }
 
     [Test]

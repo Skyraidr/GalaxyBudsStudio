@@ -14,12 +14,13 @@
 
 #![cfg(windows)]
 
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use dsp_core::gtcrn::GtcrnEnhancer;
 use dsp_core::rnnoise::RnnoiseEnhancer;
 use dsp_core::{DspParams, DspPipeline, DspTelemetry, EngineTier, PipelineStatus};
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
@@ -35,13 +36,15 @@ use windows::Win32::System::Threading::{
 };
 
 use crate::endpoints::{
-    inspect_endpoint_sysfx_enabled, resolve_capture_device, resolve_render_device,
+    inspect_endpoint_sysfx_enabled, is_default_render_virtual_cable, resolve_capture_device,
+    resolve_render_device,
 };
 use crate::state_machine::{
-    classify_bt_profile, classify_galaxy_buds, classify_virtual_cable,
-    is_device_invalidated_hresult, nearest_supported_dsp_rate, BtProfileKind, EngineState,
-    HotSwapController, RenderUnderrunSmoother, WasapiStatus, HOTSWAP_DEBOUNCE_MS,
-    RENDER_SAMPLE_RATE_HZ, UNDERRUN_FADEOUT_SAMPLES_48K,
+    classify_bt_profile, classify_galaxy_buds, is_device_invalidated_hresult,
+    nearest_supported_dsp_rate, BtProfileKind, EngineState, HotSwapController,
+    RenderUnderrunSmoother, WasapiStatus, HOTSWAP_DEBOUNCE_MS, RENDER_SAMPLE_RATE_HZ,
+    RINGBUF_HIGH_WATERMARK_SAMPLES_48K, RINGBUF_TARGET_JITTER_SAMPLES_48K,
+    UNDERRUN_FADEOUT_SAMPLES_48K,
 };
 use crate::triple_buf::{RtToUiTripleBuffer, UiToRtTripleBuffer};
 
@@ -94,8 +97,11 @@ impl Drop for MmcssGuard {
 struct SharedState {
     stop_flag: AtomicBool,
     notification_dirty: AtomicBool,
-    model_reload_pending: AtomicBool,
-    pending_gtcrn_path: Mutex<Option<PathBuf>>,
+    /// Pre-built GTCRN `DspPipeline` constructed OFF the real-time capture thread and swapped
+    /// atomically into the capture loop with ZERO heap allocations in the audio callback.
+    pending_pipeline: AtomicPtr<DspPipeline>,
+    /// Previous `DspPipeline` retired by the real-time capture thread for off-thread deallocation.
+    retired_pipeline: AtomicPtr<DspPipeline>,
     params_buf: UiToRtTripleBuffer<DspParams>,
     telemetry_buf: RtToUiTripleBuffer<DspTelemetry>,
     requested_tier: AtomicU32,
@@ -115,13 +121,25 @@ struct SharedState {
     default_render_is_virtual_cable: AtomicBool,
 }
 
+impl Drop for SharedState {
+    fn drop(&mut self) {
+        self.reclaim_retired_off_thread();
+        let pending = self
+            .pending_pipeline
+            .swap(core::ptr::null_mut(), Ordering::AcqRel);
+        if !pending.is_null() {
+            unsafe { drop(Box::from_raw(pending)) };
+        }
+    }
+}
+
 impl SharedState {
     fn new() -> Self {
         Self {
             stop_flag: AtomicBool::new(false),
             notification_dirty: AtomicBool::new(false),
-            model_reload_pending: AtomicBool::new(false),
-            pending_gtcrn_path: Mutex::new(None),
+            pending_pipeline: AtomicPtr::new(core::ptr::null_mut()),
+            retired_pipeline: AtomicPtr::new(core::ptr::null_mut()),
             params_buf: UiToRtTripleBuffer::new(DspParams::default()),
             telemetry_buf: RtToUiTripleBuffer::new(DspTelemetry::default()),
             requested_tier: AtomicU32::new(EngineTier::Rnnoise as u32),
@@ -137,6 +155,15 @@ impl SharedState {
             active_tier: AtomicU32::new(EngineTier::Rnnoise as u32),
             fallback_to_rnnoise: AtomicBool::new(false),
             default_render_is_virtual_cable: AtomicBool::new(false),
+        }
+    }
+
+    fn reclaim_retired_off_thread(&self) {
+        let old = self
+            .retired_pipeline
+            .swap(core::ptr::null_mut(), Ordering::AcqRel);
+        if !old.is_null() {
+            unsafe { drop(Box::from_raw(old)) };
         }
     }
 
@@ -204,24 +231,48 @@ impl WasapiEngine {
         self.shared.params_buf.write_ui(params);
     }
 
-    /// Queues an external GTCRN `.onnx` model path to be loaded cleanly off-packet on the capture
-    /// thread (or pre-staged before `start()`).
+    /// Constructs the GTCRN ONNX session and pre-allocated `DspPipeline` completely OFF the
+    /// real-time capture thread, then publishes it via an atomic pointer swap so the audio callback
+    /// performs zero disk I/O and zero heap allocations/deallocations.
+    ///
+    /// Returns `PipelineStatus::FallbackToRnnoise` immediately if the `.onnx` file or dynamic
+    /// `onnxruntime` library is unavailable or invalid.
     pub fn load_gtcrn_model(&self, path: PathBuf) -> PipelineStatus {
-        let exists = path.exists();
-        if let Ok(mut guard) = self.shared.pending_gtcrn_path.lock() {
-            *guard = Some(path);
-        }
-        self.shared
-            .model_reload_pending
-            .store(true, Ordering::Release);
-        if exists {
-            PipelineStatus::Ok
-        } else {
+        self.shared.reclaim_retired_off_thread();
+
+        let mut candidate = GtcrnEnhancer::new();
+        if candidate.load_model_from_file(&path).is_err() {
             self.shared
                 .fallback_to_rnnoise
                 .store(true, Ordering::Release);
-            PipelineStatus::FallbackToRnnoise
+            return PipelineStatus::FallbackToRnnoise;
         }
+
+        let active_sr = self.shared.active_sample_rate_hz.load(Ordering::Acquire);
+        let dsp_sr = if active_sr == 0 {
+            48_000
+        } else {
+            nearest_supported_dsp_rate(active_sr)
+        };
+
+        let Ok(built_pipeline) =
+            DspPipeline::from_loaded_gtcrn(dsp_sr, RENDER_SAMPLE_RATE_HZ, candidate, DspParams::default())
+        else {
+            self.shared
+                .fallback_to_rnnoise
+                .store(true, Ordering::Release);
+            return PipelineStatus::FallbackToRnnoise;
+        };
+
+        let raw = Box::into_raw(Box::new(built_pipeline));
+        let prev_unconsumed = self.shared.pending_pipeline.swap(raw, Ordering::AcqRel);
+        if !prev_unconsumed.is_null() {
+            unsafe { drop(Box::from_raw(prev_unconsumed)) };
+        }
+        self.shared
+            .fallback_to_rnnoise
+            .store(false, Ordering::Release);
+        PipelineStatus::Ok
     }
 
     /// Starts the decoupled capture + DSP + continuously-alive virtual-mic render threads.
@@ -305,6 +356,7 @@ impl WasapiEngine {
         self.shared
             .engine_state
             .store(EngineState::Stopped as u32, Ordering::Release);
+        self.shared.reclaim_retired_off_thread();
     }
 }
 
@@ -315,7 +367,7 @@ impl Drop for WasapiEngine {
 }
 
 /// Continuously-alive 48 kHz shared-mode render loop for the virtual mic sink (or local monitor).
-fn run_render_loop<C: Consumer<Item = f32>>(
+fn run_render_loop<C: Consumer<Item = f32> + Observer>(
     shared: Arc<SharedState>,
     render_id: Option<String>,
     prefer_virtual_cable: bool,
@@ -336,13 +388,10 @@ fn run_render_loop<C: Consumer<Item = f32>>(
         };
 
         if !is_monitor {
-            let def_name = enumerator
-                .get_default_device_for_role(Direction::Render, wasapi::Role::Multimedia)
-                .and_then(|d| d.get_friendlyname())
-                .unwrap_or_default();
+            let (hijacked, _) = is_default_render_virtual_cable(&enumerator);
             shared
                 .default_render_is_virtual_cable
-                .store(classify_virtual_cable(&def_name), Ordering::Release);
+                .store(hijacked, Ordering::Release);
         }
 
         let Some(dev) = resolve_render_device(&enumerator, render_id.as_deref(), prefer_virtual_cable)
@@ -433,6 +482,13 @@ fn run_render_loop<C: Consumer<Item = f32>>(
                 continue;
             }
 
+            // Enforce bounded ~25–30 ms jitter watermark against BT-to-VB-Cable crystal clock drift.
+            let _ = smoother.clamp_clock_drift(
+                &mut consumer,
+                RINGBUF_HIGH_WATERMARK_SAMPLES_48K,
+                RINGBUF_TARGET_JITTER_SAMPLES_48K,
+            );
+
             let new_underrun = smoother.drain_or_fadeout(&mut consumer, &mut mono_buf[..avail]);
             if new_underrun && !is_monitor {
                 shared
@@ -503,8 +559,18 @@ fn run_capture_dsp_loop<P1, P2>(
         .unwrap_or(true);
 
     let mut current_tier = EngineTier::from_u32(shared.requested_tier.load(Ordering::Acquire));
-    let (mut pipeline, init_status) =
-        DspPipeline::with_config_status(48_000, RENDER_SAMPLE_RATE_HZ, current_tier);
+    let (mut pipeline, init_status) = {
+        let prebuilt = shared
+            .pending_pipeline
+            .swap(core::ptr::null_mut(), Ordering::AcqRel);
+        if !prebuilt.is_null() {
+            (unsafe { Box::from_raw(prebuilt) }, PipelineStatus::Ok)
+        } else {
+            let (p, st) =
+                DspPipeline::with_config_status(48_000, RENDER_SAMPLE_RATE_HZ, current_tier);
+            (Box::new(p), st)
+        }
+    };
     update_tier_atomics(&shared, &pipeline, init_status);
     let mut last_status;
     let mut hotswap = HotSwapController::new(48_000);
@@ -518,17 +584,22 @@ fn run_capture_dsp_loop<P1, P2>(
     let start_instant = Instant::now();
 
     while !shared.stop_flag.load(Ordering::Acquire) {
-        // Apply any queued external GTCRN model load off-stream.
-        if shared.model_reload_pending.swap(false, Ordering::AcqRel) {
-            if let Some(path) = shared
-                .pending_gtcrn_path
-                .lock()
-                .ok()
-                .and_then(|mut g| g.take())
-            {
-                last_status = pipeline.load_gtcrn_model(&path);
-                update_tier_atomics(&shared, &pipeline, last_status);
+        // Consume any off-thread pre-built GTCRN pipeline before opening capture.
+        let pending_ptr = shared
+            .pending_pipeline
+            .swap(core::ptr::null_mut(), Ordering::AcqRel);
+        if !pending_ptr.is_null() {
+            let mut next_pipe = unsafe { Box::from_raw(pending_ptr) };
+            next_pipe.snap_params(pipeline.params());
+            let old_pipe = core::mem::replace(&mut pipeline, next_pipe);
+            let prev_retired = shared
+                .retired_pipeline
+                .swap(Box::into_raw(old_pipe), Ordering::AcqRel);
+            if !prev_retired.is_null() {
+                // Off-packet (capture stopped), safe to reclaim any uncollected retired pointer.
+                unsafe { drop(Box::from_raw(prev_retired)) };
             }
+            update_tier_atomics(&shared, &pipeline, PipelineStatus::Ok);
         }
 
         let Some(dev) = resolve_capture_device(&enumerator, capture_id.as_deref(), prefer_buds) else {
@@ -639,12 +710,34 @@ fn run_capture_dsp_loop<P1, P2>(
 
         // Real-time capture + DSP loop — ZERO heap allocations, ZERO mutex locks.
         while !shared.stop_flag.load(Ordering::Acquire) {
-            // Check off-thread model load or requested tier change.
-            if shared.model_reload_pending.load(Ordering::Acquire) {
-                break;
+            // Atomic lock-free swap of an off-thread pre-built GTCRN pipeline (0 allocs, 0 deallocs in RT!).
+            let pending_ptr = shared
+                .pending_pipeline
+                .swap(core::ptr::null_mut(), Ordering::AcqRel);
+            if !pending_ptr.is_null() {
+                let mut next_pipe = unsafe { Box::from_raw(pending_ptr) };
+                if next_pipe.input_sample_rate() == capture_sr {
+                    next_pipe.snap_params(pipeline.params());
+                    let old_pipe = core::mem::replace(&mut pipeline, next_pipe);
+                    // Retire old pipeline atomically for off-thread deallocation (never dealloc on RT thread).
+                    let prev_retired = shared
+                        .retired_pipeline
+                        .swap(Box::into_raw(old_pipe), Ordering::AcqRel);
+                    if !prev_retired.is_null() {
+                        // Store back if a prior retired pointer was still unclaimed; will be reclaimed off-RT.
+                        let _ = shared.retired_pipeline.swap(prev_retired, Ordering::AcqRel);
+                    }
+                    hotswap.fade_in_mut().arm();
+                    current_tier = pipeline.tier();
+                    update_tier_atomics(&shared, &pipeline, PipelineStatus::Ok);
+                } else {
+                    // Rate changed mid-load: put pointer back and re-open off-packet so reconfigure runs off-RT.
+                    let _ = shared.pending_pipeline.swap(Box::into_raw(next_pipe), Ordering::AcqRel);
+                    break;
+                }
             }
             let req_tier = EngineTier::from_u32(shared.requested_tier.load(Ordering::Acquire));
-            if req_tier != current_tier {
+            if req_tier != current_tier && req_tier != EngineTier::Gtcrn {
                 break;
             }
             // Check IMMNotificationClient invalidation trigger.

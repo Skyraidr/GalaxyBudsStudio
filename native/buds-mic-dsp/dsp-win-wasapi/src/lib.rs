@@ -16,11 +16,12 @@ pub mod endpoints;
 pub mod engine;
 
 pub use state_machine::{
-    classify_bt_profile, classify_galaxy_buds, classify_virtual_cable,
+    classify_bt_profile, classify_galaxy_buds, classify_virtual_cable, extract_mmdevice_guid,
     is_device_invalidated_hresult, nearest_supported_dsp_rate, AudioEndpointInfo, BtProfileKind,
     EndpointDirection, EngineState, FadeInEnvelope, HotSwapController, RenderUnderrunSmoother,
     WasapiEnumerationResult, WasapiStatus, AUDCLNT_E_DEVICE_INVALIDATED, HOTSWAP_DEBOUNCE_MS,
-    HOTSWAP_FADEIN_SAMPLES_48K, RENDER_SAMPLE_RATE_HZ, UNDERRUN_FADEOUT_SAMPLES_48K,
+    HOTSWAP_FADEIN_SAMPLES_48K, RENDER_SAMPLE_RATE_HZ, RINGBUF_HIGH_WATERMARK_SAMPLES_48K,
+    RINGBUF_TARGET_JITTER_SAMPLES_48K, UNDERRUN_FADEOUT_SAMPLES_48K,
 };
 
 #[cfg(windows)]
@@ -141,5 +142,45 @@ mod tests {
         assert_eq!(classify_bt_profile(16_000), BtProfileKind::HfpMsbc16k);
         assert_eq!(classify_bt_profile(32_000), BtProfileKind::LeAudio32k);
         assert_eq!(classify_bt_profile(48_000), BtProfileKind::Fullband48k);
+
+        assert_eq!(
+            extract_mmdevice_guid("{0.0.1.00000000}.{a1b2c3d4-0000-1111-2222-333344445555}"),
+            Some("{a1b2c3d4-0000-1111-2222-333344445555}")
+        );
+        assert_eq!(extract_mmdevice_guid("invalid-id"), None);
+    }
+
+    #[test]
+    fn clock_drift_guard_clamps_ringbuf_to_bounded_25ms_30ms_watermark() {
+        use ringbuf::traits::Observer;
+
+        let rb = HeapRb::<f32>::new(8192);
+        let (mut prod, mut cons) = rb.split();
+        let mut smoother = RenderUnderrunSmoother::new(UNDERRUN_FADEOUT_SAMPLES_48K);
+
+        // Push 2400 samples (50 ms at 48 kHz) simulating BT crystal clock running faster than VB-Cable.
+        let burst = vec![0.25_f32; 2400];
+        assert_eq!(prod.push_slice(&burst), 2400);
+        assert_eq!(cons.occupied_len(), 2400);
+
+        // Watermark guard trims excess oldest samples back to target (~25 ms = 1200 samples).
+        let trimmed = smoother.clamp_clock_drift(
+            &mut cons,
+            RINGBUF_HIGH_WATERMARK_SAMPLES_48K,
+            RINGBUF_TARGET_JITTER_SAMPLES_48K,
+        );
+        assert_eq!(trimmed, 2400 - RINGBUF_TARGET_JITTER_SAMPLES_48K);
+        assert_eq!(cons.occupied_len(), RINGBUF_TARGET_JITTER_SAMPLES_48K);
+        assert_eq!(smoother.drift_trimmed_samples(), trimmed as u64);
+
+        // Under watermark (<= 30 ms), zero samples are dropped.
+        assert_eq!(
+            smoother.clamp_clock_drift(
+                &mut cons,
+                RINGBUF_HIGH_WATERMARK_SAMPLES_48K,
+                RINGBUF_TARGET_JITTER_SAMPLES_48K,
+            ),
+            0
+        );
     }
 }

@@ -24,6 +24,8 @@ public sealed partial class WindowsAppProfileWatcher : IAppProfileWatcher
     private const int DeviceStateActive = 0x00000001;
     private const int AudioSessionStateActive = 1;
 
+    private static readonly uint CurrentProcessId = OperatingSystem.IsWindows() ? GetCurrentProcessId() : 0;
+
     private readonly object _lock = new();
     private Thread? _pumpThread;
     private uint _pumpThreadId;
@@ -308,6 +310,10 @@ public sealed partial class WindowsAppProfileWatcher : IAppProfileWatcher
                             if (ctrl is IAudioSessionControl2 ctrl2)
                             {
                                 ctrl2.GetProcessId(out var pid);
+                                // Never match Galaxy Buds Studio's own WASAPI capture handle on Galaxy Buds.
+                                if (pid == 0 || pid == CurrentProcessId)
+                                    continue;
+
                                 var procName = ResolveProcessName(pid);
                                 if (!string.IsNullOrWhiteSpace(procName))
                                     results.Add(procName);
@@ -410,6 +416,9 @@ public sealed partial class WindowsAppProfileWatcher : IAppProfileWatcher
 
     [LibraryImport("kernel32.dll")]
     private static partial uint GetCurrentThreadId();
+
+    [LibraryImport("kernel32.dll")]
+    private static partial uint GetCurrentProcessId();
 
     // -------------------------------------------------------------------------
     // CoreAudio COM interfaces (`IAudioSessionManager2` + `IAudioSessionNotification`)

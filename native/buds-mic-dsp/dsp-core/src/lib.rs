@@ -245,6 +245,29 @@ impl DspPipeline {
         )
     }
 
+    /// Constructs a pre-allocated pipeline from an already-loaded `GtcrnEnhancer` (built off the
+    /// real-time audio thread so live engines can swap pipelines atomically with zero RT allocations).
+    pub fn from_loaded_gtcrn(
+        input_sample_rate: u32,
+        output_sample_rate: u32,
+        gtcrn: GtcrnEnhancer,
+        params: DspParams,
+    ) -> Result<Self, GtcrnEnhancer> {
+        if !gtcrn.is_model_loaded() {
+            return Err(gtcrn);
+        }
+        Ok(Self::build_internal(
+            input_sample_rate,
+            output_sample_rate,
+            EngineTier::Gtcrn,
+            EngineTier::Gtcrn,
+            PipelineStatus::Ok,
+            ActiveEnhancer::Gtcrn(gtcrn),
+            params,
+            Dfn3Enhancer::new(),
+        ))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn build_internal(
         input_sample_rate: u32,
