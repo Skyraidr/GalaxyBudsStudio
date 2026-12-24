@@ -9,10 +9,11 @@ namespace GalaxyBudsClient.Interface.ViewModels;
 
 public class BreadcrumbViewModel : ViewModelBase
 {
-    public BreadcrumbViewModel(string titleKey, Type pageType)
+    public BreadcrumbViewModel(string titleKey, Type pageType, string? fallbackTitle = null)
     {
         TitleKey = titleKey;
         PageType = pageType;
+        _fallbackTitle = fallbackTitle;
         
         if(titleKey == DeviceNameKey)
             BluetoothImpl.Instance.PropertyChanged += OnDevicePropertyChanged;
@@ -37,10 +38,11 @@ public class BreadcrumbViewModel : ViewModelBase
             var name = BluetoothImpl.Instance.Device.Current?.Name ?? Strings.Home;
             if(TitleKey == DeviceNameKey && name.Length > 0)
                 return name;
-            return Loc.Resolve(TitleKey);
+            return Loc.ResolveOrDefault(TitleKey) ?? _fallbackTitle ?? Loc.Resolve(TitleKey);
         }
     }
 
+    private readonly string? _fallbackTitle;
     protected string TitleKey { get; }
     public static string DeviceNameKey => "%device_name%";
 }

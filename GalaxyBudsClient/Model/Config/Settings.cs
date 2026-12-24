@@ -38,6 +38,8 @@ public static class Settings
         Data.ExperimentsFinishedIds.CollectionChanged += (_, _) => Save();
         Data.CustomActionLeft.PropertyChanged += OnTouchActionPropertyChanged;
         Data.CustomActionRight.PropertyChanged += OnTouchActionPropertyChanged;
+        Data.MicStudio.PropertyChanged += (_, _) => Save();
+        Data.AppProfileRules.CollectionChanged += OnAppProfileRulesCollectionChanged;
 
         // CollectionChanged only fires for items added/removed after load, so devices and hotkeys
         // deserialized from disk are never subscribed to their property-change handlers. Without
@@ -46,6 +48,8 @@ public static class Settings
             device.PropertyChanged += OnDevicePropertyChanged;
         foreach (var hotkey in Data.Hotkeys)
             hotkey.PropertyChanged += OnHotkeyPropertyChanged;
+        foreach (var rule in Data.AppProfileRules)
+            rule.PropertyChanged += OnAppProfileRulePropertyChanged;
     }
     
     public static Themes DefaultTheme => PlatformUtils.SupportsMicaTheme ? Themes.DarkMica : 
@@ -86,6 +90,15 @@ public static class Settings
         if (e.NewItems != null) foreach (var f in e.NewItems.OfType<Hotkey>()) f.PropertyChanged += OnHotkeyPropertyChanged;
         if (e.OldItems != null) foreach (var f in e.OldItems.OfType<Hotkey>()) f.PropertyChanged -= OnHotkeyPropertyChanged;
         HotkeyCollectionChanged?.Invoke(sender, e);
+        Save();
+    }
+
+    private static void OnAppProfileRulePropertyChanged(object? sender, PropertyChangedEventArgs e) => Save();
+
+    private static void OnAppProfileRulesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (e.NewItems != null) foreach (var r in e.NewItems.OfType<AppProfileRule>()) r.PropertyChanged += OnAppProfileRulePropertyChanged;
+        if (e.OldItems != null) foreach (var r in e.OldItems.OfType<AppProfileRule>()) r.PropertyChanged -= OnAppProfileRulePropertyChanged;
         Save();
     }
     

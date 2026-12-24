@@ -3,6 +3,8 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace GalaxyBudsClient.Interop;
 
@@ -54,6 +56,12 @@ public struct BudsDspEqBandArray5
 public struct BudsDspSpectrumArray32
 {
     private float _element0;
+}
+
+[InlineArray(160)]
+public struct BudsUtf8Buffer160
+{
+    private byte _element0;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -137,15 +145,86 @@ public struct BudsDspTelemetry
     public BudsDspSpectrumArray32 PostFftDb;
 }
 
+/// <summary>Blittable fixed-size WASAPI endpoint descriptor (`344 bytes`).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct BudsWasapiEndpoint
+{
+    public uint AbiVersion;
+    public uint Direction;
+    public uint SampleRateHz;
+    public ushort Channels;
+    public byte IsDefault;
+    public byte IsGalaxyBuds;
+    public byte IsVirtualCable;
+    public byte SysFxEnabled;
+    public ushort IdLen;
+    public ushort NameLen;
+    private ushort _pad;
+    public BudsUtf8Buffer160 IdUtf8;
+    public BudsUtf8Buffer160 NameUtf8;
+
+    public readonly string DecodeId()
+    {
+        var len = Math.Min((int)IdLen, 160);
+        ReadOnlySpan<byte> span = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.AsRef(in IdUtf8[0]), len);
+        return Encoding.UTF8.GetString(span);
+    }
+
+    public readonly string DecodeName()
+    {
+        var len = Math.Min((int)NameLen, 160);
+        ReadOnlySpan<byte> span = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.AsRef(in NameUtf8[0]), len);
+        return Encoding.UTF8.GetString(span);
+    }
+}
+
+/// <summary>Blittable atomic WASAPI hot-swap & double-denoise status snapshot (`36 bytes`).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct BudsWasapiStatus
+{
+    public uint AbiVersion;
+    public uint EngineState;
+    public uint ActiveSampleRateHz;
+    public uint BtProfileKind;
+    public uint HotSwapCount;
+    public uint UnderrunCount;
+    public uint ActiveTier;
+    public byte SysFxWarningActive;
+    public byte CaptureActive;
+    public byte RenderActive;
+    public byte MonitorActive;
+    public byte FallbackToRnnoise;
+    public byte DefaultRenderIsVirtualCable;
+    private byte _pad0;
+    private byte _pad1;
+}
+
+internal sealed class BudsWasapiEngineSafeHandle : SafeHandleZeroOrMinusOneIsInvalid
+{
+    public BudsWasapiEngineSafeHandle(IntPtr preexistingHandle) : base(ownsHandle: true)
+    {
+        SetHandle(preexistingHandle);
+    }
+
+    protected override bool ReleaseHandle()
+    {
+        if (!IsInvalid)
+        {
+            BudsDspNative.WasapiEngineDestroy(handle);
+        }
+        return true;
+    }
+}
+
 /// <summary>
 /// Zero-allocation .NET 11 [LibraryImport] P/Invoke bindings for the shared Rust `buds_mic_dsp` library.
 /// PCM audio NEVER crosses this boundary during live streaming; only lifecycle, control structs,
-/// and 30 Hz telemetry snapshots are exchanged.
+/// and 30 Hz telemetry/status snapshots are exchanged.
 /// </summary>
 internal static partial class BudsDspNative
 {
     public const string LibraryName = "buds_mic_dsp";
-    public const uint ExpectedAbiVersion = 1;
+    public const uint ExpectedAbiVersion = 2;
 
     private static int _resolverRegistered;
 
@@ -262,4 +341,62 @@ internal static partial class BudsDspNative
         float* output,
         nuint outputCap,
         out nuint outWritten);
+
+    // -------------------------------------------------------------------------
+    // Windows WASAPI Hot-Swap Engine Exports (`feature = "win-wasapi"`)
+    // -------------------------------------------------------------------------
+
+    [LibraryImport(LibraryName, EntryPoint = "buds_wasapi_enumerate_devices")]
+    internal static unsafe partial int WasapiEnumerateDevices(
+        BudsWasapiEndpoint* outDevices,
+        nuint capacity,
+        out nuint outCount,
+        out byte outDefaultRenderIsVirtual);
+
+    [LibraryImport(LibraryName, EntryPoint = "buds_wasapi_engine_create")]
+    internal static partial IntPtr WasapiEngineCreate();
+
+    [LibraryImport(LibraryName, EntryPoint = "buds_wasapi_engine_destroy")]
+    internal static partial void WasapiEngineDestroy(IntPtr handle);
+
+    [LibraryImport(LibraryName, EntryPoint = "buds_wasapi_engine_start")]
+    internal static unsafe partial int WasapiEngineStart(
+        IntPtr handle,
+        byte* captureIdUtf8,
+        nuint captureIdLen,
+        byte* renderIdUtf8,
+        nuint renderIdLen,
+        byte* monitorIdUtf8,
+        nuint monitorIdLen);
+
+    [LibraryImport(LibraryName, EntryPoint = "buds_wasapi_engine_stop")]
+    internal static partial int WasapiEngineStop(IntPtr handle);
+
+    [LibraryImport(LibraryName, EntryPoint = "buds_wasapi_engine_set_params")]
+    internal static partial int WasapiEngineSetParams(IntPtr handle, in BudsDspParams parameters);
+
+    [LibraryImport(LibraryName, EntryPoint = "buds_wasapi_engine_load_gtcrn_model")]
+    internal static unsafe partial int WasapiEngineLoadGtcrnModel(IntPtr handle, byte* modelPathUtf8, nuint pathLen);
+
+    [LibraryImport(LibraryName, EntryPoint = "buds_wasapi_engine_get_telemetry")]
+    internal static partial int WasapiEngineGetTelemetry(IntPtr handle, out BudsDspTelemetry snapshot);
+
+    [LibraryImport(LibraryName, EntryPoint = "buds_wasapi_engine_get_status")]
+    internal static partial int WasapiEngineGetStatus(IntPtr handle, out BudsWasapiStatus status);
+
+    internal static unsafe BudsDspStatus TryEnumerateWasapiDevices(
+        Span<BudsWasapiEndpoint> buffer,
+        out int count,
+        out bool defaultRenderIsVirtual)
+    {
+        EnsureResolverRegistered();
+        fixed (BudsWasapiEndpoint* ptr = buffer)
+        {
+            var status = (BudsDspStatus)WasapiEnumerateDevices(
+                ptr, (nuint)buffer.Length, out var nativeCount, out var defVirt);
+            count = (int)nativeCount;
+            defaultRenderIsVirtual = defVirt != 0;
+            return status;
+        }
+    }
 }

@@ -15,4 +15,6 @@ public class WindowsPlatformImplCreator : IPlatformImplCreator
     public IMediaKeyRemote CreateMediaKeyRemote() => new MediaKeyRemote();
     public INotificationListener? CreateNotificationListener() => null;
     public IOfficialAppDetector CreateOfficialAppDetector() => new OfficialAppDetector();
+    public IMicStudioAudioHost CreateMicStudioAudioHost() => new WindowsMicStudioAudioHost();
+    public IAppProfileWatcher CreateAppProfileWatcher() => new WindowsAppProfileWatcher();
 }

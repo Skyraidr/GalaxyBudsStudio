@@ -9,6 +9,8 @@
 //! - Every `extern "C"` entrypoint is wrapped in `std::panic::catch_unwind` and checks null pointers.
 
 mod triple_buf;
+#[cfg(all(windows, feature = "win-wasapi"))]
+pub mod wasapi_ffi;
 
 use core::cell::UnsafeCell;
 use core::mem::size_of;
@@ -23,7 +25,7 @@ use dsp_core::{DspParams, DspPipeline, DspTelemetry, EngineTier, PipelineStatus,
 use triple_buf::{RtToUiTripleBuffer, UiToRtTripleBuffer};
 
 /// Monotonic ABI version verified by `.NET 11 [LibraryImport]` callers at startup.
-pub const BUDS_DSP_ABI_VERSION: u32 = 1;
+pub const BUDS_DSP_ABI_VERSION: u32 = 2;
 
 /// Non-fatal status codes (`>= 0`).
 pub const BUDS_DSP_OK: i32 = 0;
@@ -597,7 +599,7 @@ mod tests {
 
     #[test]
     fn ffi_lifecycle_reconfigure_i16_and_fallbacks_behave_safely() {
-        assert_eq!(buds_dsp_abi_version(), 1);
+        assert_eq!(buds_dsp_abi_version(), BUDS_DSP_ABI_VERSION);
         unsafe {
             assert_eq!(
                 buds_dsp_set_params(core::ptr::null(), core::ptr::null()),

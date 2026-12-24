@@ -12,4 +12,6 @@ public interface IPlatformImplCreator
     IMediaKeyRemote? CreateMediaKeyRemote();
     INotificationListener? CreateNotificationListener();
     IOfficialAppDetector? CreateOfficialAppDetector();
+    IMicStudioAudioHost? CreateMicStudioAudioHost() => null;
+    IAppProfileWatcher? CreateAppProfileWatcher() => null;
 }

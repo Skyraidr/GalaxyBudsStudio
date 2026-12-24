@@ -1,0 +1,77 @@
+using System.Linq;
+using Avalonia.Controls;
+using Avalonia.Interactivity;
+using Avalonia.Platform.Storage;
+using GalaxyBudsClient.Interface.ViewModels.Pages;
+using GalaxyBudsClient.Model.Config;
+
+namespace GalaxyBudsClient.Interface.Pages;
+
+public partial class MicStudioPage : UserControl
+{
+    public MicStudioPage()
+    {
+        InitializeComponent();
+    }
+
+    private MicStudioPageViewModel? Vm => DataContext as MicStudioPageViewModel;
+
+    private void OnToggleEngineClicked(object? sender, RoutedEventArgs e) => Vm?.ToggleEngine();
+
+    private void OnRefreshEndpointsClicked(object? sender, RoutedEventArgs e) => Vm?.RefreshEndpoints();
+
+    private async void OnOpenWizardClicked(object? sender, RoutedEventArgs e)
+    {
+        if (Vm != null)
+            await Vm.OpenVirtualCableWizardAsync();
+    }
+
+    private async void OnBrowseGtcrnClicked(object? sender, RoutedEventArgs e)
+    {
+        var topLevel = TopLevel.GetTopLevel(this);
+        if (topLevel?.StorageProvider == null || Vm == null)
+            return;
+
+        var files = await topLevel.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Select External GTCRN ONNX Model (.onnx)",
+            AllowMultiple = false,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("ONNX Models") { Patterns = ["*.onnx"] },
+                FilePickerFileTypes.All
+            ]
+        });
+
+        var selected = files.FirstOrDefault()?.TryGetLocalPath();
+        if (!string.IsNullOrWhiteSpace(selected))
+        {
+            Vm.ApplyGtcrnModelPath(selected);
+        }
+    }
+
+    private void OnApplyGtcrnClicked(object? sender, RoutedEventArgs e)
+    {
+        if (Vm != null)
+            Vm.ApplyGtcrnModelPath(Vm.GtcrnModelPath);
+    }
+
+    private void OnResetEqClicked(object? sender, RoutedEventArgs e) => Vm?.ResetMicEq();
+
+    private void OnQuickAddDiscordClicked(object? sender, RoutedEventArgs e) =>
+        Vm?.AddQuickRule("Discord Voice", "Discord.exe", matchMicOnly: true, strengthPercent: 65.0);
+
+    private void OnQuickAddTeamsClicked(object? sender, RoutedEventArgs e) =>
+        Vm?.AddQuickRule("Microsoft Teams", "ms-teams.exe", matchMicOnly: true, strengthPercent: 70.0);
+
+    private void OnQuickAddZoomClicked(object? sender, RoutedEventArgs e) =>
+        Vm?.AddQuickRule("Zoom Meeting", "Zoom.exe", matchMicOnly: true, strengthPercent: 65.0);
+
+    private void OnAddRuleClicked(object? sender, RoutedEventArgs e) => Vm?.AddCustomRule();
+
+    private void OnRemoveRuleClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: AppProfileRule rule })
+            Vm?.RemoveRule(rule);
+    }
+}

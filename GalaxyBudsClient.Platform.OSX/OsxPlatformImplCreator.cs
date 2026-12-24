@@ -13,4 +13,6 @@ public class OsxPlatformImplCreator : IPlatformImplCreator
     public IMediaKeyRemote CreateMediaKeyRemote() => new MediaKeyRemote();
     public INotificationListener? CreateNotificationListener() => null;
     public IOfficialAppDetector? CreateOfficialAppDetector() => null;
+    public IMicStudioAudioHost? CreateMicStudioAudioHost() => null;
+    public IAppProfileWatcher? CreateAppProfileWatcher() => null;
 }

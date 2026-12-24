@@ -1,0 +1,796 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Linq;
+using System.Threading.Tasks;
+using Avalonia.Controls;
+using Avalonia.Data.Converters;
+using Avalonia.Threading;
+using FluentIcons.Common;
+using GalaxyBudsClient.Interface.Dialogs;
+using GalaxyBudsClient.Interface.Pages;
+using GalaxyBudsClient.Message;
+using GalaxyBudsClient.Message.Encoder;
+using GalaxyBudsClient.MicStudio;
+using GalaxyBudsClient.Model.Config;
+using GalaxyBudsClient.Model.Constants;
+using GalaxyBudsClient.Platform;
+using GalaxyBudsClient.Platform.Interfaces;
+using GalaxyBudsClient.Platform.Model;
+using ReactiveUI;
+using Serilog;
+
+namespace GalaxyBudsClient.Interface.ViewModels.Pages;
+
+public sealed record MicTierOption(int Index, string Label, string Description)
+{
+    public override string ToString() => Label;
+}
+
+public sealed record NoiseControlChoice(NoiseControlModes Mode, string Label)
+{
+    public override string ToString() => Label;
+}
+
+public static class MicStudioConverters
+{
+    public static readonly IValueConverter StartStopText =
+        new FuncValueConverter<bool, string>(running => running ? "Stop Mic Studio" : "Start Mic Studio");
+}
+
+public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfileActionTarget, IDisposable
+{
+    private readonly IMicStudioAudioHost _audioHost;
+    private readonly IAppProfileWatcher _profileWatcher;
+    private readonly AppProfileCoordinator _profileCoordinator;
+    private readonly MicStudioSettings _settings;
+    private readonly ObservableCollection<AppProfileRule> _rules;
+    private readonly DispatcherTimer? _telemetryTimer;
+    private bool _syncingFromSettings;
+    private bool _wizardAutoPrompted;
+    private bool _disposed;
+
+    public MicStudioPageViewModel()
+        : this(
+            PlatformImpl.MicStudioAudioHost,
+            PlatformImpl.AppProfileWatcher,
+            Settings.Data.MicStudio,
+            Settings.Data.AppProfileRules,
+            enableUiTimer: true,
+            subscribeBluetooth: true)
+    {
+    }
+
+    internal MicStudioPageViewModel(
+        IMicStudioAudioHost audioHost,
+        IAppProfileWatcher profileWatcher,
+        MicStudioSettings settings,
+        ObservableCollection<AppProfileRule> rules,
+        bool enableUiTimer = false,
+        bool subscribeBluetooth = false)
+    {
+        _audioHost = audioHost;
+        _profileWatcher = profileWatcher;
+        _settings = settings;
+        _rules = rules;
+
+        AppProfileRules = _rules;
+
+        LoadFromSettings();
+        PropertyChanged += OnSelfPropertyChanged;
+
+        _profileCoordinator = new AppProfileCoordinator(
+            _profileWatcher,
+            () => _rules.ToList(),
+            () => AutoProfilesEnabled,
+            this);
+        _profileCoordinator.ActiveRuleChanged += (_, ruleName) =>
+        {
+            void Update()
+            {
+                ActiveAutoProfileLabel = string.IsNullOrWhiteSpace(ruleName)
+                    ? "Default / Baseline"
+                    : $"Active Rule: {ruleName}";
+            }
+
+            if (Dispatcher.UIThread.CheckAccess())
+                Update();
+            else
+                Dispatcher.UIThread.Post(Update);
+        };
+
+        if (subscribeBluetooth)
+        {
+            BluetoothImpl.Instance.Connected += OnBudsConnected;
+        }
+
+        if (_profileWatcher.IsSupported)
+        {
+            _profileCoordinator.Start();
+        }
+
+        if (enableUiTimer)
+        {
+            _telemetryTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(33) // ~30 Hz
+            };
+            _telemetryTimer.Tick += (_, _) => PollTelemetryAndStatus();
+        }
+
+        RefreshEndpoints();
+    }
+
+    public override Control CreateView() => new MicStudioPage { DataContext = this };
+    public override string TitleKey => "mic_studio";
+    public override string FallbackTitle => "Mic Studio";
+    public override Symbol IconKey => Symbol.Mic;
+    public override bool ShowsInFooter => false;
+
+    public bool IsHostSupported => _audioHost.IsSupported;
+    public bool IsProfileWatcherSupported => _profileWatcher.IsSupported;
+
+    public ObservableCollection<MicStudioAudioEndpoint> CaptureEndpoints { get; } = [];
+    public ObservableCollection<MicStudioAudioEndpoint> RenderEndpoints { get; } = [];
+    public ObservableCollection<MicStudioAudioEndpoint> MonitorEndpoints { get; } = [];
+    public ObservableCollection<AppProfileRule> AppProfileRules { get; }
+
+    public MicTierOption[] TierOptions { get; } =
+    [
+        new(0, "Tier 1 — RNNoise (Default, < 22 ms Low Latency)", "Pure-Rust nnnoiseless (48 kHz, 10 ms hop, embedded BSD-3 weights)."),
+        new(1, "Tier 2 — GTCRN (16 kHz HFP & Mobile Quality)", "Streaming ONNX model (external MIT weights). Falls back to RNNoise if weights/runtime are absent."),
+        new(2, "Tier 3 — DeepFilterNet3_ll (Desktop Optional)", "Zero-lookahead 48 kHz studio slot (user-supplied external weights with license prompt).")
+    ];
+
+    public NoiseControlChoice[] NoiseControlChoices { get; } =
+    [
+        new(NoiseControlModes.Off, "Off"),
+        new(NoiseControlModes.NoiseReduction, "ANC (Active Noise Cancelling)"),
+        new(NoiseControlModes.AmbientSound, "Ambient Sound"),
+        new(NoiseControlModes.Adaptive, "Adaptive")
+    ];
+
+    // -------------------------------------------------------------------------
+    // Pure, Unit-Testable Math & HUD Helpers
+    // -------------------------------------------------------------------------
+
+    /// <summary>Exact PLAN.md §3.4 perceptual attenuation limit: `atten_lim_db(s) = 60 * s^1.5`.</summary>
+    public static double ComputeAttenuationLimitDb(double strengthPercent)
+    {
+        var s = Math.Clamp(strengthPercent / 100.0, 0.0, 1.0);
+        return 60.0 * Math.Pow(s, 1.5);
+    }
+
+    public static string FormatSuppressionReadout(double strengthPercent)
+    {
+        var clamped = Math.Clamp(strengthPercent, 0.0, 100.0);
+        var attenDb = ComputeAttenuationLimitDb(clamped);
+        return $"{clamped:0}% — {attenDb:0.0} dB limit";
+    }
+
+    public static string FormatBtProfileHud(BluetoothMicProfileKind kind, uint sampleRateHz) => kind switch
+    {
+        BluetoothMicProfileKind.HfpCvsd8k => "8 kHz Classic HFP (CVSD Narrowband)",
+        BluetoothMicProfileKind.HfpMsbc16k => "16 kHz Classic HFP (mSBC Wideband)",
+        BluetoothMicProfileKind.LeAudio32k => "32 kHz LE Audio (LC3 Super Wideband)",
+        BluetoothMicProfileKind.Fullband48k => $"{(sampleRateHz > 0 ? sampleRateHz / 1000.0 : 48.0):0.#} kHz Fullband",
+        _ => sampleRateHz > 0 ? $"{sampleRateHz / 1000.0:0.#} kHz Active" : "Idle / Waiting for Capture"
+    };
+
+    public static MicStudioAudioEndpoint? PickRecommendedCapture(
+        IReadOnlyList<MicStudioAudioEndpoint> captures,
+        string? savedId)
+    {
+        if (!string.IsNullOrWhiteSpace(savedId))
+        {
+            var exact = captures.FirstOrDefault(e => string.Equals(e.Id, savedId, StringComparison.Ordinal));
+            if (exact != null) return exact;
+        }
+        return captures.FirstOrDefault(e => e.IsGalaxyBuds)
+               ?? captures.FirstOrDefault(e => e.IsDefault)
+               ?? captures.FirstOrDefault();
+    }
+
+    public static MicStudioAudioEndpoint? PickRecommendedRender(
+        IReadOnlyList<MicStudioAudioEndpoint> renders,
+        string? savedId)
+    {
+        if (!string.IsNullOrWhiteSpace(savedId))
+        {
+            var exact = renders.FirstOrDefault(e => string.Equals(e.Id, savedId, StringComparison.Ordinal));
+            if (exact != null) return exact;
+        }
+        return renders.FirstOrDefault(e => e.IsVirtualCable)
+               ?? renders.FirstOrDefault(e => e.IsDefault)
+               ?? renders.FirstOrDefault();
+    }
+
+    // -------------------------------------------------------------------------
+    // Lifecycle & Device Discovery
+    // -------------------------------------------------------------------------
+
+    public override void OnNavigatedTo()
+    {
+        base.OnNavigatedTo();
+        RefreshEndpoints();
+        _telemetryTimer?.Start();
+
+        if (IsHostSupported && !HasVirtualCableDetected && !_wizardAutoPrompted)
+        {
+            _wizardAutoPrompted = true;
+            Dispatcher.UIThread.Post(async () => await OpenVirtualCableWizardAsync());
+        }
+    }
+
+    public override void OnNavigatedFrom()
+    {
+        base.OnNavigatedFrom();
+        _telemetryTimer?.Stop();
+    }
+
+    private void OnBudsConnected(object? sender, EventArgs e)
+    {
+        if (!AutoStartOnConnect || !IsHostSupported || IsEngineRunning)
+            return;
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            RefreshEndpoints();
+            StartEngine();
+        });
+    }
+
+    public void RefreshEndpoints()
+    {
+        var scan = _audioHost.EnumerateEndpoints();
+
+        CaptureEndpoints.Clear();
+        foreach (var ep in scan.CaptureEndpoints)
+            CaptureEndpoints.Add(ep);
+
+        RenderEndpoints.Clear();
+        MonitorEndpoints.Clear();
+        foreach (var ep in scan.RenderEndpoints)
+        {
+            RenderEndpoints.Add(ep);
+            if (!ep.IsVirtualCable)
+                MonitorEndpoints.Add(ep);
+        }
+
+        SelectedCaptureEndpoint = PickRecommendedCapture(scan.CaptureEndpoints, _settings.CaptureDeviceId);
+        SelectedRenderEndpoint = PickRecommendedRender(scan.RenderEndpoints, _settings.RenderDeviceId);
+        SelectedMonitorEndpoint = !string.IsNullOrWhiteSpace(_settings.MonitorDeviceId)
+            ? MonitorEndpoints.FirstOrDefault(e => e.Id == _settings.MonitorDeviceId) ?? MonitorEndpoints.FirstOrDefault(e => e.IsDefault)
+            : MonitorEndpoints.FirstOrDefault(e => e.IsDefault) ?? MonitorEndpoints.FirstOrDefault();
+
+        HasVirtualCableDetected = scan.RenderEndpoints.Any(e => e.IsVirtualCable);
+        IsDefaultRenderHijackedByVirtualCable = scan.DefaultRenderIsVirtualCable;
+        IsSysFxDoubleDenoiseWarningActive = SelectedCaptureEndpoint?.SysFxEnabled == true;
+    }
+
+    public void ToggleEngine()
+    {
+        if (IsEngineRunning)
+            StopEngine();
+        else
+            StartEngine();
+    }
+
+    public void StartEngine()
+    {
+        if (!_audioHost.IsSupported)
+            return;
+
+        PushParamsToHost();
+        if (!string.IsNullOrWhiteSpace(GtcrnModelPath) && SelectedTierOption?.Index == 1)
+        {
+            ApplyGtcrnModelPath(GtcrnModelPath);
+        }
+
+        var monitorId = MonitorEnabled ? SelectedMonitorEndpoint?.Id : null;
+        var started = _audioHost.Start(SelectedCaptureEndpoint?.Id, SelectedRenderEndpoint?.Id, monitorId);
+        IsEngineRunning = started;
+        EngineStateLabel = started ? "Running" : "Failed to Start (Check Audio Endpoints)";
+        if (started)
+            _telemetryTimer?.Start();
+    }
+
+    public void StopEngine()
+    {
+        _audioHost.Stop();
+        IsEngineRunning = false;
+        EngineStateLabel = "Stopped";
+    }
+
+    public void ApplyGtcrnModelPath(string path)
+    {
+        GtcrnModelPath = path;
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            IsFallbackToRnnoiseBannerVisible = SelectedTierOption?.Index is 1 or 2;
+            FallbackBannerMessage = "No external model path selected — running Tier 1 RNNoise so noise cancellation remains active.";
+            return;
+        }
+
+        var loaded = _audioHost.LoadGtcrnModel(path, out var fellBack);
+        IsFallbackToRnnoiseBannerVisible = fellBack || !loaded;
+        FallbackBannerMessage = loaded && !fellBack
+            ? $"GTCRN ONNX model staged: {path}"
+            : "GTCRN .onnx weights or ONNX Runtime unavailable — automatically fell back to Tier 1 RNNoise.";
+    }
+
+    public void ResetMicEq()
+    {
+        EqBand0Db = 0.0;
+        EqBand1Db = 0.0;
+        EqBand2Db = 0.0;
+        EqBand3Db = 0.0;
+        EqBand4Db = 0.0;
+    }
+
+    public async Task OpenVirtualCableWizardAsync()
+    {
+        if (MainView.Instance == null)
+            return;
+        await VirtualCableWizardDialog.ShowDialogAsync(_audioHost);
+        RefreshEndpoints();
+    }
+
+    public void PollTelemetryAndStatus()
+    {
+        if (_audioHost.TryGetStatus(out var status))
+        {
+            ApplyEngineStatus(status);
+        }
+
+        if (_audioHost.TryGetTelemetry(out var tel))
+        {
+            ApplyTelemetrySnapshot(tel);
+        }
+    }
+
+    internal void ApplyEngineStatus(MicStudioEngineStatus status)
+    {
+        IsEngineRunning = status.EngineState is MicStudioEngineState.Running or MicStudioEngineState.RecoveringCapture;
+        EngineStateLabel = status.EngineState switch
+        {
+            MicStudioEngineState.Running => "Running (MMCSS Pro Audio)",
+            MicStudioEngineState.RecoveringCapture => "Hot-Swapping Bluetooth Capture (200 ms Debounce)...",
+            MicStudioEngineState.Error => "Audio Device Error",
+            _ => "Stopped"
+        };
+        BtProfileHudLabel = FormatBtProfileHud(status.BtProfileKind, status.ActiveSampleRateHz);
+        HotSwapCount = status.HotSwapCount;
+        UnderrunCount = status.UnderrunCount;
+        IsSysFxDoubleDenoiseWarningActive = status.SysFxWarningActive || SelectedCaptureEndpoint?.SysFxEnabled == true;
+        IsDefaultRenderHijackedByVirtualCable = status.DefaultRenderIsVirtualCable;
+
+        var requestedNonRnnoise = (SelectedTierOption?.Index ?? 0) != 0;
+        if (status.FallbackToRnnoise || (requestedNonRnnoise && status.ActiveTier == MicStudioEngineTier.Rnnoise))
+        {
+            IsFallbackToRnnoiseBannerVisible = true;
+            FallbackBannerMessage = (SelectedTierOption?.Index ?? 0) == 2
+                ? "Tier 3 DeepFilterNet3_ll requires optional desktop weights — automatically running Tier 1 RNNoise."
+                : "GTCRN .onnx weights or ONNX Runtime unavailable — automatically running Tier 1 RNNoise.";
+        }
+        else if (!requestedNonRnnoise)
+        {
+            IsFallbackToRnnoiseBannerVisible = false;
+        }
+    }
+
+    internal void ApplyTelemetrySnapshot(MicStudioTelemetrySnapshot tel)
+    {
+        InputPeakDbfs = tel.InputPeakDbfs;
+        OutputPeakDbfs = tel.OutputPeakDbfs;
+        InputMeterNormalized = Math.Clamp((tel.InputPeakDbfs + 96.0) / 96.0 * 100.0, 0.0, 100.0);
+        OutputMeterNormalized = Math.Clamp((tel.OutputPeakDbfs + 96.0) / 96.0 * 100.0, 0.0, 100.0);
+        NoiseReductionDb = tel.NoiseReductionDb;
+        VadProbabilityPercent = Math.Clamp(tel.VadProbability * 100.0, 0.0, 100.0);
+        LatencyMs = tel.LatencyMs;
+        IsLimiterActive = tel.OutputPeakDbfs >= -1.25f;
+        PreSpectrumDb = tel.PreFftDb;
+        PostSpectrumDb = tel.PostFftDb;
+    }
+
+    // -------------------------------------------------------------------------
+    // Per-App Auto-Profile Management
+    // -------------------------------------------------------------------------
+
+    public void AddQuickRule(string name, string processName, bool matchMicOnly, double strengthPercent)
+    {
+        if (_rules.Any(r => AppProfileCoordinator.ProcessMatches(r.ProcessName, processName)))
+            return;
+
+        _rules.Add(new AppProfileRule
+        {
+            Name = name,
+            ProcessName = processName,
+            Enabled = true,
+            MatchMicSessionOnly = matchMicOnly,
+            ApplyNoiseControl = true,
+            NoiseControlMode = NoiseControlModes.NoiseReduction,
+            ApplyEqualizer = false, // Issue #720: never touch earbud EQ unless user explicitly opts in
+            ApplyMicStudio = true,
+            MicStudioEnabled = true,
+            MicStudioStrengthPercent = strengthPercent,
+            MicStudioTier = 0
+        });
+    }
+
+    public void AddCustomRule()
+    {
+        if (string.IsNullOrWhiteSpace(NewRuleProcessName))
+            return;
+
+        var proc = NewRuleProcessName.Trim();
+        var displayName = string.IsNullOrWhiteSpace(NewRuleName) ? proc : NewRuleName.Trim();
+
+        _rules.Add(new AppProfileRule
+        {
+            Name = displayName,
+            ProcessName = proc,
+            Enabled = true,
+            MatchMicSessionOnly = NewRuleMatchMicOnly,
+            ApplyNoiseControl = true,
+            NoiseControlMode = NewRuleNoiseControl?.Mode ?? NoiseControlModes.NoiseReduction,
+            ApplyEqualizer = NewRuleApplyEqualizer,
+            EqualizerPreset = Math.Clamp(NewRuleEqPreset, 0, 4),
+            ApplyMicStudio = true,
+            MicStudioEnabled = true,
+            MicStudioStrengthPercent = NewRuleMicStrengthPercent,
+            MicStudioTier = SelectedTierOption?.Index ?? 0,
+            MicStudioGateEnabled = GateEnabled,
+            MicStudioEqEnabled = EqEnabled
+        });
+
+        NewRuleName = string.Empty;
+        NewRuleProcessName = string.Empty;
+    }
+
+    public void RemoveRule(AppProfileRule? rule)
+    {
+        if (rule != null)
+            _rules.Remove(rule);
+    }
+
+    // -------------------------------------------------------------------------
+    // IAppProfileActionTarget (SM-R640 + Mic Studio execution)
+    // -------------------------------------------------------------------------
+
+    public ProfileBaselineSnapshot CaptureBaseline()
+    {
+        var cache = DeviceMessageCache.Instance.ExtendedStatusUpdate;
+        return new ProfileBaselineSnapshot(
+            NoiseControlMode: cache?.NoiseControlMode,
+            EqualizerCaptured: cache != null,
+            EqualizerEnabled: cache != null && cache.EqualizerMode != 0,
+            EqualizerPreset: cache != null && cache.EqualizerMode > 0 ? Math.Clamp(cache.EqualizerMode - 1, 0, 4) : 2,
+            MicStudioRunning: IsEngineRunning,
+            MicStudioStrengthPercent: SuppressionStrengthPercent,
+            MicStudioTier: SelectedTierOption?.Index ?? 0,
+            MicStudioGateEnabled: GateEnabled,
+            MicStudioEqEnabled: EqEnabled);
+    }
+
+    public async Task ApplyNoiseControlAsync(NoiseControlModes mode)
+    {
+        try
+        {
+            if (BluetoothImpl.Instance.IsConnected)
+            {
+                await BluetoothImpl.Instance.SendRequestAsync(MsgIds.NOISE_CONTROLS, (byte)mode);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "AppProfile: failed applying NoiseControlMode {Mode}", mode);
+        }
+    }
+
+    public async Task ApplyEqualizerPresetAsync(bool enabled, int preset)
+    {
+        try
+        {
+            if (BluetoothImpl.Instance.IsConnected)
+            {
+                await BluetoothImpl.Instance.SendAsync(new SetEqualizerEncoder
+                {
+                    IsEnabled = enabled,
+                    Preset = Math.Clamp(preset, 0, 4)
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "AppProfile: failed applying EQ preset {Preset}", preset);
+        }
+    }
+
+    public void ApplyMicStudioPreset(bool enabled, double strengthPercent, int tier, bool gateEnabled, bool eqEnabled)
+    {
+        void Apply()
+        {
+            SuppressionStrengthPercent = Math.Clamp(strengthPercent, 0.0, 100.0);
+            SelectedTierOption = TierOptions.FirstOrDefault(t => t.Index == tier) ?? TierOptions[0];
+            GateEnabled = gateEnabled;
+            EqEnabled = eqEnabled;
+            if (enabled && !IsEngineRunning && IsHostSupported)
+                StartEngine();
+            else if (!enabled && IsEngineRunning)
+                StopEngine();
+            else
+                PushParamsToHost();
+        }
+
+        if (Dispatcher.UIThread.CheckAccess())
+            Apply();
+        else
+            Dispatcher.UIThread.Post(Apply);
+    }
+
+    // -------------------------------------------------------------------------
+    // Settings Sync & Real-Time Atomic Parameter Push
+    // -------------------------------------------------------------------------
+
+    private void LoadFromSettings()
+    {
+        _syncingFromSettings = true;
+        try
+        {
+            AutoStartOnConnect = _settings.AutoStartOnConnect;
+            MonitorEnabled = _settings.MonitorEnabled;
+            Bypass = _settings.Bypass;
+            SuppressionStrengthPercent = _settings.SuppressionStrengthPercent;
+            MonitorResidual = _settings.MonitorResidual;
+            HpfEnabled = _settings.HpfEnabled;
+            SelectedTierOption = TierOptions.FirstOrDefault(t => t.Index == _settings.EngineTier) ?? TierOptions[0];
+            GtcrnModelPath = _settings.GtcrnModelPath;
+            Dfn3ModelPath = _settings.Dfn3ModelPath;
+            GateEnabled = _settings.GateEnabled;
+            GateOpenThresholdDb = _settings.GateOpenThresholdDb;
+            GateCloseThresholdDb = _settings.GateCloseThresholdDb;
+            GateHoldMs = _settings.GateHoldMs;
+            GateReleaseMs = _settings.GateReleaseMs;
+            GateFloorDb = _settings.GateFloorDb;
+            EqEnabled = _settings.EqEnabled;
+            EqBand0Db = _settings.EqBand0Db;
+            EqBand1Db = _settings.EqBand1Db;
+            EqBand2Db = _settings.EqBand2Db;
+            EqBand3Db = _settings.EqBand3Db;
+            EqBand4Db = _settings.EqBand4Db;
+            MakeupGainDb = _settings.MakeupGainDb;
+            AutoProfilesEnabled = _settings.AutoProfilesEnabled;
+            NewRuleNoiseControl = NoiseControlChoices[1]; // ANC default
+            SuppressionReadout = FormatSuppressionReadout(SuppressionStrengthPercent);
+        }
+        finally
+        {
+            _syncingFromSettings = false;
+        }
+    }
+
+    private void OnSelfPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (_syncingFromSettings)
+            return;
+
+        switch (e.PropertyName)
+        {
+            case nameof(SuppressionStrengthPercent):
+                SuppressionReadout = FormatSuppressionReadout(SuppressionStrengthPercent);
+                _settings.SuppressionStrengthPercent = SuppressionStrengthPercent;
+                PushParamsToHost();
+                break;
+            case nameof(AutoStartOnConnect):
+                _settings.AutoStartOnConnect = AutoStartOnConnect;
+                break;
+            case nameof(SelectedCaptureEndpoint):
+                _settings.CaptureDeviceId = SelectedCaptureEndpoint?.Id;
+                IsSysFxDoubleDenoiseWarningActive = SelectedCaptureEndpoint?.SysFxEnabled == true;
+                break;
+            case nameof(SelectedRenderEndpoint):
+                _settings.RenderDeviceId = SelectedRenderEndpoint?.Id;
+                break;
+            case nameof(SelectedMonitorEndpoint):
+                _settings.MonitorDeviceId = SelectedMonitorEndpoint?.Id;
+                break;
+            case nameof(MonitorEnabled):
+                _settings.MonitorEnabled = MonitorEnabled;
+                if (IsEngineRunning) StartEngine(); // Rebind optional monitor thread
+                break;
+            case nameof(Bypass):
+                _settings.Bypass = Bypass;
+                PushParamsToHost();
+                break;
+            case nameof(MonitorResidual):
+                _settings.MonitorResidual = MonitorResidual;
+                PushParamsToHost();
+                break;
+            case nameof(HpfEnabled):
+                _settings.HpfEnabled = HpfEnabled;
+                PushParamsToHost();
+                break;
+            case nameof(SelectedTierOption):
+                var idx = SelectedTierOption?.Index ?? 0;
+                _settings.EngineTier = idx;
+                IsGtcrnSelected = idx == 1;
+                IsDfn3Selected = idx == 2;
+                if (idx == 0) IsFallbackToRnnoiseBannerVisible = false;
+                PushParamsToHost();
+                break;
+            case nameof(GtcrnModelPath):
+                _settings.GtcrnModelPath = GtcrnModelPath;
+                break;
+            case nameof(Dfn3ModelPath):
+                _settings.Dfn3ModelPath = Dfn3ModelPath;
+                break;
+            case nameof(GateEnabled):
+                _settings.GateEnabled = GateEnabled;
+                PushParamsToHost();
+                break;
+            case nameof(GateOpenThresholdDb):
+                _settings.GateOpenThresholdDb = GateOpenThresholdDb;
+                PushParamsToHost();
+                break;
+            case nameof(GateCloseThresholdDb):
+                _settings.GateCloseThresholdDb = GateCloseThresholdDb;
+                PushParamsToHost();
+                break;
+            case nameof(GateHoldMs):
+                _settings.GateHoldMs = GateHoldMs;
+                PushParamsToHost();
+                break;
+            case nameof(GateReleaseMs):
+                _settings.GateReleaseMs = GateReleaseMs;
+                PushParamsToHost();
+                break;
+            case nameof(GateFloorDb):
+                _settings.GateFloorDb = GateFloorDb;
+                PushParamsToHost();
+                break;
+            case nameof(EqEnabled):
+                _settings.EqEnabled = EqEnabled;
+                PushParamsToHost();
+                break;
+            case nameof(EqBand0Db):
+                _settings.EqBand0Db = EqBand0Db;
+                PushParamsToHost();
+                break;
+            case nameof(EqBand1Db):
+                _settings.EqBand1Db = EqBand1Db;
+                PushParamsToHost();
+                break;
+            case nameof(EqBand2Db):
+                _settings.EqBand2Db = EqBand2Db;
+                PushParamsToHost();
+                break;
+            case nameof(EqBand3Db):
+                _settings.EqBand3Db = EqBand3Db;
+                PushParamsToHost();
+                break;
+            case nameof(EqBand4Db):
+                _settings.EqBand4Db = EqBand4Db;
+                PushParamsToHost();
+                break;
+            case nameof(MakeupGainDb):
+                _settings.MakeupGainDb = MakeupGainDb;
+                PushParamsToHost();
+                break;
+            case nameof(AutoProfilesEnabled):
+                _settings.AutoProfilesEnabled = AutoProfilesEnabled;
+                break;
+        }
+    }
+
+    public MicStudioDspConfig BuildCurrentDspConfig() => new(
+        Bypass: Bypass,
+        SuppressionStrength: (float)Math.Clamp(SuppressionStrengthPercent / 100.0, 0.0, 1.0),
+        MonitorResidual: MonitorResidual,
+        HpfEnabled: HpfEnabled,
+        EqEnabled: EqEnabled,
+        MakeupGainDb: (float)MakeupGainDb,
+        Tier: (MicStudioEngineTier)(SelectedTierOption?.Index ?? 0),
+        Gate: new MicStudioGateConfig(
+            Enabled: GateEnabled,
+            OpenThresholdDb: (float)GateOpenThresholdDb,
+            CloseThresholdDb: (float)GateCloseThresholdDb,
+            HoldMs: (float)GateHoldMs,
+            ReleaseMs: (float)GateReleaseMs,
+            FloorDb: (float)GateFloorDb),
+        EqBands:
+        [
+            new MicStudioEqBandConfig(100.0f, 0.707f, (float)EqBand0Db, true),
+            new MicStudioEqBandConfig(300.0f, 1.0f, (float)EqBand1Db, true),
+            new MicStudioEqBandConfig(1000.0f, 1.0f, (float)EqBand2Db, true),
+            new MicStudioEqBandConfig(3000.0f, 1.0f, (float)EqBand3Db, true),
+            new MicStudioEqBandConfig(8000.0f, 0.707f, (float)EqBand4Db, true)
+        ]);
+
+    private void PushParamsToHost()
+    {
+        if (!_audioHost.IsSupported)
+            return;
+        _audioHost.UpdateParams(BuildCurrentDspConfig());
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+        _telemetryTimer?.Stop();
+        _profileCoordinator.Dispose();
+        _audioHost.Stop();
+    }
+
+    // -------------------------------------------------------------------------
+    // Reactive Properties
+    // -------------------------------------------------------------------------
+
+    [Reactive] private bool _isEngineRunning;
+    [Reactive] private string _engineStateLabel = "Stopped";
+    [Reactive] private string _btProfileHudLabel = "Idle / Waiting for Capture";
+    [Reactive] private uint _hotSwapCount;
+    [Reactive] private uint _underrunCount;
+    [Reactive] private bool _hasVirtualCableDetected;
+    [Reactive] private bool _isDefaultRenderHijackedByVirtualCable;
+    [Reactive] private bool _isSysFxDoubleDenoiseWarningActive;
+    [Reactive] private bool _isFallbackToRnnoiseBannerVisible;
+    [Reactive] private string _fallbackBannerMessage = string.Empty;
+
+    [Reactive] private bool _autoStartOnConnect;
+    [Reactive] private MicStudioAudioEndpoint? _selectedCaptureEndpoint;
+    [Reactive] private MicStudioAudioEndpoint? _selectedRenderEndpoint;
+    [Reactive] private MicStudioAudioEndpoint? _selectedMonitorEndpoint;
+    [Reactive] private bool _monitorEnabled;
+
+    [Reactive] private bool _bypass;
+    [Reactive] private double _suppressionStrengthPercent = 50.0;
+    [Reactive] private string _suppressionReadout = "50% — 21.2 dB limit";
+    [Reactive] private bool _monitorResidual;
+    [Reactive] private bool _hpfEnabled = true;
+
+    [Reactive] private MicTierOption? _selectedTierOption;
+    [Reactive] private bool _isGtcrnSelected;
+    [Reactive] private bool _isDfn3Selected;
+    [Reactive] private string _gtcrnModelPath = string.Empty;
+    [Reactive] private string _dfn3ModelPath = string.Empty;
+
+    [Reactive] private bool _gateEnabled;
+    [Reactive] private double _gateOpenThresholdDb = -42.0;
+    [Reactive] private double _gateCloseThresholdDb = -48.0;
+    [Reactive] private double _gateHoldMs = 80.0;
+    [Reactive] private double _gateReleaseMs = 120.0;
+    [Reactive] private double _gateFloorDb = -40.0;
+
+    [Reactive] private bool _eqEnabled;
+    [Reactive] private double _eqBand0Db;
+    [Reactive] private double _eqBand1Db;
+    [Reactive] private double _eqBand2Db;
+    [Reactive] private double _eqBand3Db;
+    [Reactive] private double _eqBand4Db;
+    [Reactive] private double _makeupGainDb;
+
+    [Reactive] private float _inputPeakDbfs = -96.0f;
+    [Reactive] private float _outputPeakDbfs = -96.0f;
+    [Reactive] private double _inputMeterNormalized;
+    [Reactive] private double _outputMeterNormalized;
+    [Reactive] private float _noiseReductionDb;
+    [Reactive] private double _vadProbabilityPercent;
+    [Reactive] private float _latencyMs;
+    [Reactive] private bool _isLimiterActive;
+    [Reactive] private float[] _preSpectrumDb = new float[32];
+    [Reactive] private float[] _postSpectrumDb = new float[32];
+
+    [Reactive] private bool _autoProfilesEnabled = true;
+    [Reactive] private string _activeAutoProfileLabel = "Default / Baseline";
+    [Reactive] private string _newRuleName = string.Empty;
+    [Reactive] private string _newRuleProcessName = string.Empty;
+    [Reactive] private bool _newRuleMatchMicOnly = true;
+    [Reactive] private NoiseControlChoice? _newRuleNoiseControl;
+    [Reactive] private bool _newRuleApplyEqualizer;
+    [Reactive] private int _newRuleEqPreset = 2;
+    [Reactive] private double _newRuleMicStrengthPercent = 65.0;
+}

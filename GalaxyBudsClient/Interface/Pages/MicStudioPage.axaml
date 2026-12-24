@@ -1,0 +1,365 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:ui="using:FluentAvalonia.UI.Controls"
+             xmlns:controls="clr-namespace:GalaxyBudsClient.Interface.Controls"
+             xmlns:pages="clr-namespace:GalaxyBudsClient.Interface.ViewModels.Pages"
+             xmlns:cfg="clr-namespace:GalaxyBudsClient.Model.Config"
+             mc:Ignorable="d" d:DesignWidth="900" d:DesignHeight="1200"
+             x:Class="GalaxyBudsClient.Interface.Pages.MicStudioPage"
+             x:DataType="pages:MicStudioPageViewModel"
+             x:CompileBindings="True">
+
+    <ScrollViewer>
+        <StackPanel Spacing="10" Margin="{StaticResource AppPageMargin}">
+
+            <!-- Live BT Profile / Codec & Double-Denoise Conflict HUD -->
+            <ui:FAInfoBar IsClosable="False"
+                          IsOpen="{Binding !IsHostSupported}"
+                          Severity="Informational"
+                          Title="Mic Studio Audio Bridge"
+                          Message="Real-time Windows WASAPI routing is active on Windows. Android local recorder and Shizuku AudioPolicy routing arrive in Phase 4." />
+
+            <ui:FAInfoBar IsClosable="False"
+                          IsOpen="{Binding IsSysFxDoubleDenoiseWarningActive}"
+                          Severity="Warning"
+                          Title="Double-Denoise Conflict Detected (Windows Voice Clarity / SysFx Active)"
+                          Message="Windows Audio Enhancements are enabled on your Galaxy Buds microphone endpoint. Disable 'Audio Enhancements' in Windows Sound Settings to prevent voice muffling when running Mic Studio." />
+
+            <ui:FAInfoBar IsClosable="False"
+                          IsOpen="{Binding IsDefaultRenderHijackedByVirtualCable}"
+                          Severity="Warning"
+                          Title="Default Playback Device Set to Virtual Cable"
+                          Message="Windows default speakers are currently set to a virtual cable (e.g. CABLE Input). Restore your normal headphones or speakers in Windows Sound Settings so you can hear system audio." />
+
+            <ui:FAInfoBar IsClosable="False"
+                          IsOpen="{Binding !HasVirtualCableDetected}"
+                          Severity="Informational"
+                          Title="No Virtual Audio Cable Detected"
+                          Message="Install VB-Cable (external freeware) to expose Mic Studio as a virtual microphone in Discord, Teams, and Zoom.">
+                <ui:FAInfoBar.ActionButton>
+                    <Button Content="Setup Wizard" Click="OnOpenWizardClicked" />
+                </ui:FAInfoBar.ActionButton>
+            </ui:FAInfoBar>
+
+            <!-- Live Bluetooth Profile, Latency & Hot-Swap Status Strip -->
+            <Border CornerRadius="8" Padding="14" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
+                <Grid ColumnDefinitions="*,*,*,*" RowDefinitions="Auto,Auto">
+                    <StackPanel Grid.Column="0" Spacing="2">
+                        <TextBlock Text="Engine Status" FontSize="11" Opacity="0.7" />
+                        <TextBlock Text="{Binding EngineStateLabel}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Spacing="2">
+                        <TextBlock Text="BT Profile / Codec" FontSize="11" Opacity="0.7" />
+                        <TextBlock Text="{Binding BtProfileHudLabel}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Spacing="2">
+                        <TextBlock Text="DSP Software Latency" FontSize="11" Opacity="0.7" />
+                        <TextBlock Text="{Binding LatencyMs, StringFormat='{}{0:0.0} ms'}" FontWeight="SemiBold" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="3" Spacing="2">
+                        <TextBlock Text="Hot-Swaps / Underruns" FontSize="11" Opacity="0.7" />
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="{Binding HotSwapCount}" FontWeight="SemiBold" />
+                            <TextBlock Text="/" Opacity="0.6" />
+                            <TextBlock Text="{Binding UnderrunCount}" FontWeight="SemiBold" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <StackPanel Grid.Row="1" Grid.ColumnSpan="4" Orientation="Horizontal" Spacing="10" Margin="0,12,0,0">
+                        <Button Classes="accent"
+                                IsEnabled="{Binding IsHostSupported}"
+                                Click="OnToggleEngineClicked"
+                                MinWidth="160">
+                            <TextBlock Text="{Binding IsEngineRunning, Converter={x:Static pages:MicStudioConverters.StartStopText}}" />
+                        </Button>
+                        <Button Content="Re-scan Devices" Click="OnRefreshEndpointsClicked" />
+                        <Button Content="VB-Cable Setup Wizard" Click="OnOpenWizardClicked" />
+                        <Border CornerRadius="4" Padding="8,4" Background="{DynamicResource ControlFillColorSecondaryBrush}" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding ActiveAutoProfileLabel}" FontSize="12" />
+                        </Border>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- Master Routing Card -->
+            <controls:SettingsGroup>
+                <controls:SettingsSwitchItem
+                    Content="Auto-Start Mic Studio on Galaxy Buds Connect"
+                    Description="Automatically start WASAPI routing when your Galaxy Buds connect over Bluetooth"
+                    Symbol="PlugConnected"
+                    IsChecked="{Binding AutoStartOnConnect}" />
+
+                <controls:SettingsComboBoxItem
+                    Content="Capture Microphone (Input)"
+                    Description="Auto-selects Samsung Galaxy Buds Hands-Free or LE Audio capture endpoint"
+                    Symbol="Mic"
+                    ItemsSource="{Binding CaptureEndpoints}"
+                    SelectedValue="{Binding SelectedCaptureEndpoint}" />
+
+                <controls:SettingsComboBoxItem
+                    Content="Virtual Mic Sink (Output)"
+                    Description="Select VB-Cable 'CABLE Input' so Discord/Teams/Zoom can read 'CABLE Output'"
+                    Symbol="Speaker2"
+                    ItemsSource="{Binding RenderEndpoints}"
+                    SelectedValue="{Binding SelectedRenderEndpoint}" />
+
+                <controls:SettingsSwitchItem
+                    Content="Listen to Myself (Local Monitor)"
+                    Description="Route processed mic audio (or Monitor Residual) to a local playback device"
+                    Symbol="Headphones"
+                    IsChecked="{Binding MonitorEnabled}" />
+
+                <controls:SettingsComboBoxItem
+                    Content="Local Monitor Playback Device"
+                    Description="Secondary playback sink (never blocks the primary virtual microphone)"
+                    Symbol="SpeakerEdit"
+                    IsEnabled="{Binding MonitorEnabled}"
+                    ItemsSource="{Binding MonitorEndpoints}"
+                    SelectedValue="{Binding SelectedMonitorEndpoint}" />
+            </controls:SettingsGroup>
+
+            <!-- 0-100% Suppression Strength & Neural Tier Card -->
+            <controls:SettingsGroup>
+                <controls:SettingsSwitchItem
+                    Content="Bypass Neural Denoiser"
+                    Description="Pass dry microphone audio through with exact phase-aligned delay"
+                    Symbol="Power"
+                    IsChecked="{Binding Bypass}" />
+
+                <Border Padding="14,10">
+                    <StackPanel Spacing="6">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Text="Noise Cancelling Strength (0–100%)" FontWeight="SemiBold" />
+                            <TextBlock Grid.Column="1" Text="{Binding SuppressionReadout}" FontWeight="SemiBold" />
+                        </Grid>
+                        <Slider Minimum="0" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True"
+                                Value="{Binding SuppressionStrengthPercent}" />
+                        <TextBlock FontSize="11" Opacity="0.7"
+                                   Text="Exact perceptual attenuation curve: atten_lim_db(s) = 60 × s^1.5 with 10 ms smoothing and sample-exact phase-aligned wet/dry mix." />
+                    </StackPanel>
+                </Border>
+
+                <controls:SettingsSwitchItem
+                    Content="Monitor Residual (Listen Only to Removed Noise)"
+                    Description="Outputs r[n] = x[n - D_total] - y_final[n] so you can dial strength just below consonant bleed"
+                    Symbol="HeadphonesSoundWave"
+                    IsChecked="{Binding MonitorResidual}" />
+
+                <controls:SettingsSwitchItem
+                    Content="120 Hz Wind &amp; Stem-Touch High-Pass Filter"
+                    Description="2nd-order Butterworth HPF before neural inference to strip low-frequency rumble"
+                    Symbol="Filter"
+                    IsChecked="{Binding HpfEnabled}" />
+
+                <controls:SettingsComboBoxItem
+                    Content="Neural Enhancement Engine Tier"
+                    Description="Choose between ultra-low-latency RNNoise, 16 kHz GTCRN ONNX, or optional DeepFilterNet3_ll"
+                    Symbol="SparkleCircle"
+                    ItemsSource="{Binding TierOptions}"
+                    SelectedValue="{Binding SelectedTierOption}" />
+
+                <Border Padding="14,8" IsVisible="{Binding IsGtcrnSelected}">
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="External GTCRN ONNX Weights (.onnx)" FontWeight="SemiBold" />
+                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                            <TextBox Grid.Column="0" PlaceholderText="Path to gtcrn_simple.onnx (MIT external weights)"
+                                     Text="{Binding GtcrnModelPath}" />
+                            <Button Grid.Column="1" Content="Browse..." Click="OnBrowseGtcrnClicked" />
+                            <Button Grid.Column="2" Content="Load" Click="OnApplyGtcrnClicked" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <Border Padding="14,8" IsVisible="{Binding IsDfn3Selected}">
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="Tier 3 DeepFilterNet3_ll External Weights (Desktop Optional)" FontWeight="SemiBold" />
+                        <TextBlock FontSize="11" Opacity="0.75" TextWrapping="Wrap"
+                                   Text="DeepFilterNet3_ll weights are never bundled in Git. Supply your user-fetched external weights path after accepting upstream licensing terms." />
+                        <TextBox PlaceholderText="Optional external DeepFilterNet3_ll model path"
+                                 Text="{Binding Dfn3ModelPath}" />
+                    </StackPanel>
+                </Border>
+
+                <ui:FAInfoBar IsClosable="False"
+                              IsOpen="{Binding IsFallbackToRnnoiseBannerVisible}"
+                              Severity="Warning"
+                              Title="Automatic Tier 1 RNNoise Fallback Active"
+                              Message="{Binding FallbackBannerMessage}"
+                              Margin="12,0,12,10" />
+            </controls:SettingsGroup>
+
+            <!-- 30 Hz Real-Time Dual FFT Spectrum & Meters -->
+            <Border CornerRadius="8" Padding="14" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="Real-Time Spectrum (Pre-DSP Slate vs. Post-DSP Accent)" FontWeight="SemiBold" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10">
+                            <TextBlock Text="{Binding NoiseReductionDb, StringFormat='NR: {0:0.0} dB'}" FontWeight="SemiBold" />
+                            <TextBlock Text="{Binding VadProbabilityPercent, StringFormat='VAD: {0:0}%'}" Opacity="0.85" />
+                            <Border CornerRadius="4" Padding="6,2" Background="#40F97316" IsVisible="{Binding IsLimiterActive}">
+                                <TextBlock Text="-1 dBFS Limiter" FontSize="11" FontWeight="SemiBold" />
+                            </Border>
+                        </StackPanel>
+                    </Grid>
+
+                    <controls:DualSpectrumControl Height="120"
+                                                  PreSpectrumDb="{Binding PreSpectrumDb}"
+                                                  PostSpectrumDb="{Binding PostSpectrumDb}" />
+
+                    <Grid ColumnDefinitions="110,*,70" RowDefinitions="Auto,Auto" RowSpacing="6" ColumnSpacing="8">
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Input Peak" VerticalAlignment="Center" />
+                        <ProgressBar Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding InputMeterNormalized}" Height="10" />
+                        <TextBlock Grid.Row="0" Grid.Column="2" Text="{Binding InputPeakDbfs, StringFormat='{}{0:0.0} dB'}" HorizontalAlignment="Right" />
+
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Output Peak" VerticalAlignment="Center" />
+                        <ProgressBar Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding OutputMeterNormalized}" Height="10" />
+                        <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding OutputPeakDbfs, StringFormat='{}{0:0.0} dB'}" HorizontalAlignment="Right" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- Hysteresis RMS/VAD Noise Gate & 5-Band Parametric Mic EQ -->
+            <controls:SettingsGroup>
+                <controls:SettingsSwitchItem
+                    Content="Hysteresis RMS/VAD Noise Gate"
+                    Description="Dual-threshold speech gate after neural enhancement"
+                    Symbol="SoundSource"
+                    IsChecked="{Binding GateEnabled}" />
+
+                <Border Padding="14,8" IsEnabled="{Binding GateEnabled}">
+                    <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="16" RowSpacing="6">
+                        <StackPanel Grid.Row="0" Grid.Column="0">
+                            <TextBlock Text="{Binding GateOpenThresholdDb, StringFormat='Open Threshold: {0:0} dBFS'}" FontSize="12" />
+                            <Slider Minimum="-72" Maximum="-10" Value="{Binding GateOpenThresholdDb}" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="0" Grid.Column="1">
+                            <TextBlock Text="{Binding GateCloseThresholdDb, StringFormat='Close Threshold: {0:0} dBFS'}" FontSize="12" />
+                            <Slider Minimum="-80" Maximum="-16" Value="{Binding GateCloseThresholdDb}" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="0">
+                            <TextBlock Text="{Binding GateHoldMs, StringFormat='Hold Time: {0:0} ms'}" FontSize="12" />
+                            <Slider Minimum="10" Maximum="500" Value="{Binding GateHoldMs}" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="1">
+                            <TextBlock Text="{Binding GateReleaseMs, StringFormat='Release Time: {0:0} ms'}" FontSize="12" />
+                            <Slider Minimum="20" Maximum="500" Value="{Binding GateReleaseMs}" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="2" Grid.ColumnSpan="2">
+                            <TextBlock Text="{Binding GateFloorDb, StringFormat='Attenuation Floor: {0:0} dB'}" FontSize="12" />
+                            <Slider Minimum="-80" Maximum="0" Value="{Binding GateFloorDb}" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <controls:SettingsSwitchItem
+                    Content="5-Band Parametric Mic EQ"
+                    Description="Low-Shelf (100 Hz), 3x Peaking (300 Hz / 1 kHz / 3 kHz), High-Shelf (8 kHz)"
+                    Symbol="DeviceEq"
+                    IsChecked="{Binding EqEnabled}" />
+
+                <Border Padding="14,8" IsEnabled="{Binding EqEnabled}">
+                    <StackPanel Spacing="8">
+                        <Grid ColumnDefinitions="*,*,*,*,*">
+                            <StackPanel Grid.Column="0" HorizontalAlignment="Center" Spacing="4">
+                                <TextBlock Text="{Binding EqBand0Db, StringFormat='{}{0:+0.0;-0.0;0.0} dB'}" HorizontalAlignment="Center" FontSize="11" />
+                                <Slider Orientation="Vertical" Height="130" Minimum="-12" Maximum="12" Value="{Binding EqBand0Db}" HorizontalAlignment="Center" />
+                                <TextBlock Text="100 Hz" HorizontalAlignment="Center" FontSize="11" Opacity="0.7" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" HorizontalAlignment="Center" Spacing="4">
+                                <TextBlock Text="{Binding EqBand1Db, StringFormat='{}{0:+0.0;-0.0;0.0} dB'}" HorizontalAlignment="Center" FontSize="11" />
+                                <Slider Orientation="Vertical" Height="130" Minimum="-12" Maximum="12" Value="{Binding EqBand1Db}" HorizontalAlignment="Center" />
+                                <TextBlock Text="300 Hz" HorizontalAlignment="Center" FontSize="11" Opacity="0.7" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" HorizontalAlignment="Center" Spacing="4">
+                                <TextBlock Text="{Binding EqBand2Db, StringFormat='{}{0:+0.0;-0.0;0.0} dB'}" HorizontalAlignment="Center" FontSize="11" />
+                                <Slider Orientation="Vertical" Height="130" Minimum="-12" Maximum="12" Value="{Binding EqBand2Db}" HorizontalAlignment="Center" />
+                                <TextBlock Text="1 kHz" HorizontalAlignment="Center" FontSize="11" Opacity="0.7" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="3" HorizontalAlignment="Center" Spacing="4">
+                                <TextBlock Text="{Binding EqBand3Db, StringFormat='{}{0:+0.0;-0.0;0.0} dB'}" HorizontalAlignment="Center" FontSize="11" />
+                                <Slider Orientation="Vertical" Height="130" Minimum="-12" Maximum="12" Value="{Binding EqBand3Db}" HorizontalAlignment="Center" />
+                                <TextBlock Text="3 kHz" HorizontalAlignment="Center" FontSize="11" Opacity="0.7" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="4" HorizontalAlignment="Center" Spacing="4">
+                                <TextBlock Text="{Binding EqBand4Db, StringFormat='{}{0:+0.0;-0.0;0.0} dB'}" HorizontalAlignment="Center" FontSize="11" />
+                                <Slider Orientation="Vertical" Height="130" Minimum="-12" Maximum="12" Value="{Binding EqBand4Db}" HorizontalAlignment="Center" />
+                                <TextBlock Text="8 kHz" HorizontalAlignment="Center" FontSize="11" Opacity="0.7" />
+                            </StackPanel>
+                        </Grid>
+                        <Button Content="Reset Mic EQ to Flat" Click="OnResetEqClicked" HorizontalAlignment="Right" />
+                    </StackPanel>
+                </Border>
+
+                <Border Padding="14,10">
+                    <StackPanel Spacing="4">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Text="Makeup Gain &amp; -1 dBFS Safety Limiter" FontWeight="SemiBold" />
+                            <TextBlock Grid.Column="1" Text="{Binding MakeupGainDb, StringFormat='{}{0:+0.0;-0.0;0.0} dB'}" FontWeight="SemiBold" />
+                        </Grid>
+                        <Slider Minimum="-12" Maximum="24" Value="{Binding MakeupGainDb}" />
+                    </StackPanel>
+                </Border>
+            </controls:SettingsGroup>
+
+            <!-- Windows Per-App Auto-Profiles Panel -->
+            <controls:SettingsGroup>
+                <controls:SettingsSwitchItem
+                    Content="Windows Per-App Auto-Profiles"
+                    Description="Monitors foreground apps (SetWinEventHook) and background mic sessions (IAudioSessionManager2) to switch ANC, optional EQ, and Mic Studio automatically"
+                    Symbol="Apps"
+                    IsChecked="{Binding AutoProfilesEnabled}" />
+
+                <Border Padding="14,10" IsEnabled="{Binding AutoProfilesEnabled}">
+                    <StackPanel Spacing="10">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="Quick Templates:" VerticalAlignment="Center" Opacity="0.8" />
+                            <Button Content="+ Discord" Click="OnQuickAddDiscordClicked" />
+                            <Button Content="+ Teams" Click="OnQuickAddTeamsClicked" />
+                            <Button Content="+ Zoom" Click="OnQuickAddZoomClicked" />
+                        </StackPanel>
+
+                        <Grid ColumnDefinitions="*,*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="8" RowSpacing="8">
+                            <TextBox Grid.Row="0" Grid.Column="0" PlaceholderText="Rule Name (e.g. Gaming Voice)" Text="{Binding NewRuleName}" />
+                            <TextBox Grid.Row="0" Grid.Column="1" PlaceholderText="Process (e.g. Discord.exe)" Text="{Binding NewRuleProcessName}" />
+                            <ComboBox Grid.Row="0" Grid.Column="2" ItemsSource="{Binding NoiseControlChoices}" SelectedItem="{Binding NewRuleNoiseControl}" MinWidth="170" />
+
+                            <StackPanel Grid.Row="1" Grid.Column="0" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                                <CheckBox Content="Mic Session Only" IsChecked="{Binding NewRuleMatchMicOnly}" />
+                                <CheckBox Content="Override EQ" IsChecked="{Binding NewRuleApplyEqualizer}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding NewRuleMicStrengthPercent, StringFormat='Mic NC: {0:0}%'}" VerticalAlignment="Center" />
+                                <Slider Minimum="0" Maximum="100" Width="120" Value="{Binding NewRuleMicStrengthPercent}" />
+                            </StackPanel>
+                            <Button Grid.Row="1" Grid.Column="2" Content="Add Rule" Click="OnAddRuleClicked" HorizontalAlignment="Stretch" />
+                        </Grid>
+
+                        <ItemsControl ItemsSource="{Binding AppProfileRules}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="cfg:AppProfileRule">
+                                    <Border CornerRadius="6" Padding="10,8" Margin="0,4,0,0"
+                                            Background="{DynamicResource ControlFillColorSecondaryBrush}">
+                                        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+                                            <ToggleSwitch Grid.Column="0" IsChecked="{Binding Enabled}" OnContent="" OffContent="" />
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                                                <TextBlock FontSize="11" Opacity="0.75"
+                                                           Text="{Binding ProcessName}" />
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="2" VerticalAlignment="Center" FontSize="12" Opacity="0.85"
+                                                       Text="{Binding MicStudioStrengthPercent, StringFormat='NC {0:0}%'}" />
+                                            <Button Grid.Column="3" Content="Remove" Click="OnRemoveRuleClicked" Tag="{Binding}" />
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+            </controls:SettingsGroup>
+
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

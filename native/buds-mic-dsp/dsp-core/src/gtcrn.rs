@@ -13,6 +13,7 @@
 //! strictly opt-in via `GtcrnEnhancer::new_for_stft_identity_test()` for unit/comb-filter tests.
 
 use core::f32::consts::PI;
+#[cfg(feature = "onnx-gtcrn")]
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::Arc;
@@ -25,12 +26,16 @@ pub const GTCRN_FFT_SIZE: usize = 512; // 32 ms at 16 kHz
 pub const GTCRN_HOP_SIZE: usize = 256; // 16 ms at 16 kHz
 pub const GTCRN_FREQ_BINS: usize = GTCRN_FFT_SIZE / 2 + 1; // 257
 
+#[cfg(feature = "onnx-gtcrn")]
 const CONV_CACHE_SHAPE: [usize; 5] = [2, 1, 16, 16, 33];
 const CONV_CACHE_LEN: usize = 2 * 1 * 16 * 16 * 33; // 16_896
+#[cfg(feature = "onnx-gtcrn")]
 const TRA_CACHE_SHAPE: [usize; 5] = [2, 3, 1, 1, 16];
 const TRA_CACHE_LEN: usize = 2 * 3 * 1 * 1 * 16; // 96
+#[cfg(feature = "onnx-gtcrn")]
 const INTER_CACHE_SHAPE: [usize; 4] = [2, 1, 33, 16];
 const INTER_CACHE_LEN: usize = 2 * 1 * 33 * 16; // 1_056
+#[cfg(feature = "onnx-gtcrn")]
 const MIX_SHAPE: [usize; 4] = [1, GTCRN_FREQ_BINS, 1, 2];
 
 /// Error returned when loading a GTCRN ONNX model fails.
@@ -252,8 +257,6 @@ impl GtcrnEnhancer {
 
     #[cfg(not(feature = "onnx-gtcrn"))]
     pub fn load_model_from_file<P: AsRef<Path>>(&mut self, _path: P) -> Result<(), GtcrnLoadError> {
-        let _ = catch_unwind;
-        let _ = AssertUnwindSafe(());
         Err(GtcrnLoadError {
             message:
                 "GTCRN ONNX support was disabled at compile time (feature `onnx-gtcrn` off)."

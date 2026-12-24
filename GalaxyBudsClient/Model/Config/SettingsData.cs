@@ -46,6 +46,96 @@ public class Device : ReactiveObject
     private int[][]? _customEqualizerSlots;
     public int[][]? CustomEqualizerSlots { get => _customEqualizerSlots; set => this.RaiseAndSetIfChanged(ref _customEqualizerSlots, value); }
 }
+
+public class MicStudioSettings : ReactiveObject
+{
+    private bool _autoStartOnConnect;
+    public bool AutoStartOnConnect { get => _autoStartOnConnect; set => this.RaiseAndSetIfChanged(ref _autoStartOnConnect, value); }
+    private string? _captureDeviceId;
+    public string? CaptureDeviceId { get => _captureDeviceId; set => this.RaiseAndSetIfChanged(ref _captureDeviceId, value); }
+    private string? _renderDeviceId;
+    public string? RenderDeviceId { get => _renderDeviceId; set => this.RaiseAndSetIfChanged(ref _renderDeviceId, value); }
+    private string? _monitorDeviceId;
+    public string? MonitorDeviceId { get => _monitorDeviceId; set => this.RaiseAndSetIfChanged(ref _monitorDeviceId, value); }
+    private bool _monitorEnabled;
+    public bool MonitorEnabled { get => _monitorEnabled; set => this.RaiseAndSetIfChanged(ref _monitorEnabled, value); }
+    private bool _bypass;
+    public bool Bypass { get => _bypass; set => this.RaiseAndSetIfChanged(ref _bypass, value); }
+    private double _suppressionStrengthPercent = 50.0;
+    public double SuppressionStrengthPercent { get => _suppressionStrengthPercent; set => this.RaiseAndSetIfChanged(ref _suppressionStrengthPercent, value); }
+    private bool _monitorResidual;
+    public bool MonitorResidual { get => _monitorResidual; set => this.RaiseAndSetIfChanged(ref _monitorResidual, value); }
+    private bool _hpfEnabled = true;
+    public bool HpfEnabled { get => _hpfEnabled; set => this.RaiseAndSetIfChanged(ref _hpfEnabled, value); }
+    private int _engineTier;
+    public int EngineTier { get => _engineTier; set => this.RaiseAndSetIfChanged(ref _engineTier, value); }
+    private string _gtcrnModelPath = string.Empty;
+    public string GtcrnModelPath { get => _gtcrnModelPath; set => this.RaiseAndSetIfChanged(ref _gtcrnModelPath, value); }
+    private string _dfn3ModelPath = string.Empty;
+    public string Dfn3ModelPath { get => _dfn3ModelPath; set => this.RaiseAndSetIfChanged(ref _dfn3ModelPath, value); }
+    private bool _gateEnabled;
+    public bool GateEnabled { get => _gateEnabled; set => this.RaiseAndSetIfChanged(ref _gateEnabled, value); }
+    private double _gateOpenThresholdDb = -42.0;
+    public double GateOpenThresholdDb { get => _gateOpenThresholdDb; set => this.RaiseAndSetIfChanged(ref _gateOpenThresholdDb, value); }
+    private double _gateCloseThresholdDb = -48.0;
+    public double GateCloseThresholdDb { get => _gateCloseThresholdDb; set => this.RaiseAndSetIfChanged(ref _gateCloseThresholdDb, value); }
+    private double _gateHoldMs = 80.0;
+    public double GateHoldMs { get => _gateHoldMs; set => this.RaiseAndSetIfChanged(ref _gateHoldMs, value); }
+    private double _gateReleaseMs = 120.0;
+    public double GateReleaseMs { get => _gateReleaseMs; set => this.RaiseAndSetIfChanged(ref _gateReleaseMs, value); }
+    private double _gateFloorDb = -40.0;
+    public double GateFloorDb { get => _gateFloorDb; set => this.RaiseAndSetIfChanged(ref _gateFloorDb, value); }
+    private bool _eqEnabled;
+    public bool EqEnabled { get => _eqEnabled; set => this.RaiseAndSetIfChanged(ref _eqEnabled, value); }
+    private double _eqBand0Db;
+    public double EqBand0Db { get => _eqBand0Db; set => this.RaiseAndSetIfChanged(ref _eqBand0Db, value); }
+    private double _eqBand1Db;
+    public double EqBand1Db { get => _eqBand1Db; set => this.RaiseAndSetIfChanged(ref _eqBand1Db, value); }
+    private double _eqBand2Db;
+    public double EqBand2Db { get => _eqBand2Db; set => this.RaiseAndSetIfChanged(ref _eqBand2Db, value); }
+    private double _eqBand3Db;
+    public double EqBand3Db { get => _eqBand3Db; set => this.RaiseAndSetIfChanged(ref _eqBand3Db, value); }
+    private double _eqBand4Db;
+    public double EqBand4Db { get => _eqBand4Db; set => this.RaiseAndSetIfChanged(ref _eqBand4Db, value); }
+    private double _makeupGainDb;
+    public double MakeupGainDb { get => _makeupGainDb; set => this.RaiseAndSetIfChanged(ref _makeupGainDb, value); }
+    private bool _autoProfilesEnabled = true;
+    public bool AutoProfilesEnabled { get => _autoProfilesEnabled; set => this.RaiseAndSetIfChanged(ref _autoProfilesEnabled, value); }
+}
+
+public class AppProfileRule : ReactiveObject
+{
+    private string _id = System.Guid.NewGuid().ToString("N");
+    public string Id { get => _id; set => this.RaiseAndSetIfChanged(ref _id, value); }
+    private string _name = string.Empty;
+    public string Name { get => _name; set => this.RaiseAndSetIfChanged(ref _name, value); }
+    private string _processName = string.Empty;
+    public string ProcessName { get => _processName; set => this.RaiseAndSetIfChanged(ref _processName, value); }
+    private bool _enabled = true;
+    public bool Enabled { get => _enabled; set => this.RaiseAndSetIfChanged(ref _enabled, value); }
+    private bool _matchMicSessionOnly;
+    public bool MatchMicSessionOnly { get => _matchMicSessionOnly; set => this.RaiseAndSetIfChanged(ref _matchMicSessionOnly, value); }
+    private bool _applyNoiseControl = true;
+    public bool ApplyNoiseControl { get => _applyNoiseControl; set => this.RaiseAndSetIfChanged(ref _applyNoiseControl, value); }
+    private NoiseControlModes _noiseControlMode = NoiseControlModes.NoiseReduction;
+    public NoiseControlModes NoiseControlMode { get => _noiseControlMode; set => this.RaiseAndSetIfChanged(ref _noiseControlMode, value); }
+    private bool _applyEqualizer;
+    public bool ApplyEqualizer { get => _applyEqualizer; set => this.RaiseAndSetIfChanged(ref _applyEqualizer, value); }
+    private int _equalizerPreset = 2;
+    public int EqualizerPreset { get => _equalizerPreset; set => this.RaiseAndSetIfChanged(ref _equalizerPreset, value); }
+    private bool _applyMicStudio = true;
+    public bool ApplyMicStudio { get => _applyMicStudio; set => this.RaiseAndSetIfChanged(ref _applyMicStudio, value); }
+    private bool _micStudioEnabled = true;
+    public bool MicStudioEnabled { get => _micStudioEnabled; set => this.RaiseAndSetIfChanged(ref _micStudioEnabled, value); }
+    private double _micStudioStrengthPercent = 65.0;
+    public double MicStudioStrengthPercent { get => _micStudioStrengthPercent; set => this.RaiseAndSetIfChanged(ref _micStudioStrengthPercent, value); }
+    private int _micStudioTier;
+    public int MicStudioTier { get => _micStudioTier; set => this.RaiseAndSetIfChanged(ref _micStudioTier, value); }
+    private bool _micStudioGateEnabled;
+    public bool MicStudioGateEnabled { get => _micStudioGateEnabled; set => this.RaiseAndSetIfChanged(ref _micStudioGateEnabled, value); }
+    private bool _micStudioEqEnabled;
+    public bool MicStudioEqEnabled { get => _micStudioEqEnabled; set => this.RaiseAndSetIfChanged(ref _micStudioEqEnabled, value); }
+}
     
 /*
  * Properties annotated with [ReadOnly] should not be re-assigned after initialization.
@@ -121,6 +211,10 @@ public class SettingsData : ReactiveObject
     /* Battery stats */
     private bool _collectBatteryHistory = true;
     public bool CollectBatteryHistory { get => _collectBatteryHistory; set => this.RaiseAndSetIfChanged(ref _collectBatteryHistory, value); }
+
+    /* Mic Studio & Per-App Auto-Profiles */
+    [ReadOnly(true)] public MicStudioSettings MicStudio { set; get; } = new();
+    [ReadOnly(true)] public ObservableCollection<AppProfileRule> AppProfileRules { set; get; } = [];
 
     /* Other */
     private bool _firmwareWarningAccepted;

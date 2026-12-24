@@ -37,6 +37,7 @@ public partial class MainView : UserControl
         new HomePageViewModel(),
         new NoiseControlPageViewModel(),
         new EqualizerPageViewModel(),
+        new MicStudioPageViewModel(),
         new FindMyBudsPageViewModel(),
         new TouchpadPageViewModel(),
         new AdvancedPageViewModel(),
@@ -358,7 +359,7 @@ public partial class MainView : UserControl
         if (page != null)
         {
             if (e.NavigationMode == FANavigationMode.New || page is MainPageViewModelBase) 
-                ViewModel?.BreadcrumbItems.Add(new BreadcrumbViewModel(page.TitleKey, page.GetType()));
+                ViewModel?.BreadcrumbItems.Add(new BreadcrumbViewModel(page.TitleKey, page.GetType(), page.FallbackTitle));
             else if (e.NavigationMode == FANavigationMode.Back && ViewModel?.BreadcrumbItems.Count > 0)
                 ViewModel?.BreadcrumbItems.RemoveAt(ViewModel.BreadcrumbItems.Count - 1);
         }

@@ -11,4 +11,6 @@ public class DummyPlatformImplCreator : IPlatformImplCreator
     public IMediaKeyRemote CreateMediaKeyRemote() => new DummyMediaKeyRemote();
     public INotificationListener CreateNotificationListener() => new DummyNotificationListener();
     public IOfficialAppDetector CreateOfficialAppDetector() => new DummyOfficialAppDetector();
+    public IMicStudioAudioHost CreateMicStudioAudioHost() => new DummyMicStudioAudioHost();
+    public IAppProfileWatcher CreateAppProfileWatcher() => new DummyAppProfileWatcher();
 }

@@ -14,4 +14,6 @@ public class AndroidPlatformImplCreator(Context context) : IPlatformImplCreator
     public IMediaKeyRemote? CreateMediaKeyRemote() => null;
     public INotificationListener? CreateNotificationListener() => null;
     public IOfficialAppDetector CreateOfficialAppDetector() => new OfficialAppDetector(context);
+    public IMicStudioAudioHost? CreateMicStudioAudioHost() => null;
+    public IAppProfileWatcher? CreateAppProfileWatcher() => null;
 }

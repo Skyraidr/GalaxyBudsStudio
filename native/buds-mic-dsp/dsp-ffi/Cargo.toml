@@ -10,9 +10,15 @@ name = "buds_mic_dsp"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = []
-android-jni = []
+default = ["rnnoise", "gtcrn"]
+rnnoise = []
+gtcrn = ["dsp-core/onnx-gtcrn"]
 dfn3 = ["dsp-core/dfn3"]
+win-wasapi = ["dep:dsp-win-wasapi"]
+android-jni = []
 
 [dependencies]
-dsp-core = { path = "../dsp-core" }
+dsp-core = { path = "../dsp-core", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+dsp-win-wasapi = { path = "../dsp-win-wasapi", optional = true }

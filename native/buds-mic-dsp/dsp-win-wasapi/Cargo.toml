@@ -3,7 +3,22 @@ name = "dsp-win-wasapi"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Windows WASAPI Bluetooth hot-swap audio engine for Galaxy Buds Studio (Phase 1 stub)."
+description = "Windows WASAPI event-driven Bluetooth HFP/LE Audio hot-swap engine for Galaxy Buds Studio."
 
 [dependencies]
 dsp-core = { path = "../dsp-core" }
+ringbuf = "0.6.1"
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.28.0"
+windows = { version = "0.62.2", features = [
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Devices_Properties",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+] }

@@ -26,10 +26,18 @@ Inherited from upstream `GalaxyBudsClient` (`*.csproj` NuGet package references)
   - License: MIT OR Apache-2.0
   - Copyright: pyke.io & contributors
   - URL: https://crates.io/crates/ort
-
-Planned Phase 3 crates to be documented with exact versions upon addition:
-- `ringbuf` (Apache-2.0 / MIT) — Lock-free SPSC ring buffer
-- `wasapi` (`wasapi-rs`, MIT) — Windows WASAPI shared-mode audio
+- **`ringbuf` v0.6.1** (Lock-free SPSC ring buffer)
+  - License: MIT OR Apache-2.0
+  - Copyright: Alexey Gerasev & contributors
+  - URL: https://crates.io/crates/ringbuf
+- **`wasapi` v0.28.0** (Windows WASAPI shared-mode audio engine; Windows targets only)
+  - License: MIT
+  - Copyright: Henrik Enquist & contributors
+  - URL: https://crates.io/crates/wasapi
+- **`windows` v0.62.2** (Win32 CoreAudio, MMCSS, COM property store bindings; Windows targets only)
+  - License: MIT OR Apache-2.0
+  - Copyright: Microsoft Corporation
+  - URL: https://crates.io/crates/windows
 
 ## Neural Model Weights
 *No model weights are bundled in Git (except RNNoise weights compiled inside `nnnoiseless` BSD-3-Clause).*

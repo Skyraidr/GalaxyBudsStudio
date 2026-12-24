@@ -14,6 +14,9 @@ namespace GalaxyBudsClient.Model.Config;
 [JsonSerializable(typeof(CustomAction))]
 [JsonSerializable(typeof(Hotkey))]
 [JsonSerializable(typeof(Device))]
+[JsonSerializable(typeof(MicStudioSettings))]
+[JsonSerializable(typeof(AppProfileRule))]
 [JsonSerializable(typeof(ObservableCollection<Hotkey>))]
 [JsonSerializable(typeof(ObservableCollection<Device>))]
+[JsonSerializable(typeof(ObservableCollection<AppProfileRule>))]
 public partial class SettingsSerializerContext : JsonSerializerContext;

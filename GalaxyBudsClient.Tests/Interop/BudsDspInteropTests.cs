@@ -14,12 +14,14 @@ public class BudsDspInteropTests
         Unsafe.SizeOf<BudsDspGateParams>().Should().Be(24);
         Unsafe.SizeOf<BudsDspParams>().Should().Be(124);
         Unsafe.SizeOf<BudsDspTelemetry>().Should().Be(296);
+        Unsafe.SizeOf<BudsWasapiEndpoint>().Should().Be(344);
+        Unsafe.SizeOf<BudsWasapiStatus>().Should().Be(36);
     }
 
     [Test]
     public void LibraryImport_LoadsNativeDll_ValidatesAbi_AndRunsRnnoiseEndToEnd()
     {
-        BudsDspSession.NativeAbiVersion.Should().Be(1u);
+        BudsDspSession.NativeAbiVersion.Should().Be(2u);
 
         using var session = new BudsDspSession(48_000, 48_000, BudsDspTier.Rnnoise);
         session.LatencySamples.Should().Be(480u);
@@ -49,7 +51,7 @@ public class BudsDspInteropTests
         written.Should().Be(input.Length);
 
         session.TryGetTelemetry(out var telemetry).Should().Be(BudsDspStatus.Ok);
-        telemetry.AbiVersion.Should().Be(1u);
+        telemetry.AbiVersion.Should().Be(2u);
         telemetry.InputSampleRateHz.Should().Be(48_000u);
         telemetry.OutputSampleRateHz.Should().Be(48_000u);
         telemetry.LatencySamples.Should().Be(480u);
@@ -100,5 +102,36 @@ public class BudsDspInteropTests
         telemetry.ActiveTier.Should().Be((uint)BudsDspTier.Rnnoise);
         telemetry.GtcrnModelLoaded.Should().Be(0);
         telemetry.InputPeakDbfs.Should().BeGreaterThan(-20.0f);
+    }
+
+    [Test]
+    public void LibraryImport_WasapiEngine_EnumeratesAndReportsInitialStoppedStatus()
+    {
+        if (!OperatingSystem.IsWindows())
+            Assert.Ignore("Windows WASAPI exports only apply on Windows.");
+
+        var endpoints = new BudsWasapiEndpoint[32];
+        BudsDspNative.TryEnumerateWasapiDevices(endpoints, out _, out _)
+            .Should().Be(BudsDspStatus.Ok);
+
+        var raw = BudsDspNative.WasapiEngineCreate();
+        raw.Should().NotBe(IntPtr.Zero);
+        using var handle = new BudsWasapiEngineSafeHandle(raw);
+
+        ((BudsDspStatus)BudsDspNative.WasapiEngineGetStatus(handle.DangerousGetHandle(), out var status))
+            .Should().Be(BudsDspStatus.Ok);
+        status.AbiVersion.Should().Be(2u);
+        status.EngineState.Should().Be(0u); // Stopped
+
+        var p = BudsDspParams.CreateDefault(BudsDspTier.Rnnoise);
+        ((BudsDspStatus)BudsDspNative.WasapiEngineSetParams(handle.DangerousGetHandle(), in p))
+            .Should().Be(BudsDspStatus.Ok);
+
+        ((BudsDspStatus)BudsDspNative.WasapiEngineGetTelemetry(handle.DangerousGetHandle(), out var tel))
+            .Should().Be(BudsDspStatus.Ok);
+        tel.AbiVersion.Should().Be(2u);
+
+        ((BudsDspStatus)BudsDspNative.WasapiEngineStop(handle.DangerousGetHandle()))
+            .Should().Be(BudsDspStatus.Ok);
     }
 }

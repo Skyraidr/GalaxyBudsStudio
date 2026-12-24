@@ -1,0 +1,51 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="using:FluentAvalonia.UI.Controls"
+             x:Class="GalaxyBudsClient.Interface.Dialogs.VirtualCableWizardDialog"
+             Width="520">
+    <StackPanel Spacing="12">
+        <TextBlock TextWrapping="Wrap"
+                   Text="Mic Studio routes cleaned microphone audio from your Galaxy Buds into a user-installed virtual audio cable so Discord, Teams, Zoom, and games see a standard Windows microphone without installing fragile Capture APO hooks." />
+
+        <Border CornerRadius="6" Padding="12" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
+            <StackPanel Spacing="6">
+                <TextBlock Text="Step 1 — Install VB-Cable (External Freeware)" FontWeight="SemiBold" />
+                <TextBlock TextWrapping="Wrap" Opacity="0.85"
+                           Text="Galaxy Buds Studio never bundles VB-Cable binaries. Download and run VBCABLE_Setup_x64.exe as Administrator from the official VB-Audio website, then reboot if prompted." />
+                <Button Name="OpenVbCableButton"
+                        Content="Open https://vb-audio.com/Cable/"
+                        Click="OnOpenVbCableClicked"
+                        HorizontalAlignment="Left" />
+            </StackPanel>
+        </Border>
+
+        <Border CornerRadius="6" Padding="12" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
+            <StackPanel Spacing="6">
+                <TextBlock Text="Step 2 — Verify Detection &amp; Default Speakers" FontWeight="SemiBold" />
+                <ui:FAInfoBar Name="DetectionInfoBar"
+                              IsClosable="False"
+                              IsOpen="True"
+                              Severity="Informational"
+                              Title="Scanning audio endpoints..." />
+                <ui:FAInfoBar Name="SpeakerHijackInfoBar"
+                              IsClosable="False"
+                              IsOpen="False"
+                              Severity="Warning"
+                              Title="Restore Your Default Playback Device!"
+                              Message="Windows switched your default speakers to CABLE Input after installing VB-Cable. Open Windows Sound Settings and set your normal headphones/speakers back as Default Playback Device so you can hear system audio." />
+                <Button Name="RescanButton"
+                        Content="Re-scan Audio Devices"
+                        Click="OnRescanClicked"
+                        HorizontalAlignment="Left" />
+            </StackPanel>
+        </Border>
+
+        <Border CornerRadius="6" Padding="12" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
+            <StackPanel Spacing="4">
+                <TextBlock Text="Step 3 — Select Virtual Mic in Your Call Apps" FontWeight="SemiBold" />
+                <TextBlock TextWrapping="Wrap" Opacity="0.85"
+                           Text="In Discord, Microsoft Teams, or Zoom, set Input / Microphone to 'CABLE Output (VB-Audio Virtual Cable)' and disable in-app Krisp / Noise Suppression to avoid double-denoising." />
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>
