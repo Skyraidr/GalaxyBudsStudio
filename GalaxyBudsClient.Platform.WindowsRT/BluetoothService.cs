@@ -28,11 +28,27 @@ namespace GalaxyBudsClient.Platform.WindowsRT
         public bool IsStreamConnected { set; get; }
         public bool IsConnecting { set; get; }
 
+        public const string DefaultSppNewUuid = "{2e73a4ad-332d-41fc-90e2-16bef06523f2}";
+        private const string SmepSppUuid = "f8620674-a1ed-41ab-a8b9-de9ad655729d";
+
         private readonly DeviceWatcher _deviceWatcher;
         private StreamSocket? _socket;
         private DataWriter? _writer;
         private RfcommDeviceService? _service;
+        private string? _lastPrimaryServiceUuid;
         private global::Windows.Devices.Bluetooth.BluetoothDevice? _bluetoothDevice;
+
+        public static string ResolveReconnectServiceUuid(string? activeServiceUuid, string? lastPrimaryServiceUuid)
+        {
+            if (!string.IsNullOrWhiteSpace(activeServiceUuid) && !IsSmepUuid(activeServiceUuid))
+                return activeServiceUuid;
+            if (!string.IsNullOrWhiteSpace(lastPrimaryServiceUuid) && !IsSmepUuid(lastPrimaryServiceUuid))
+                return lastPrimaryServiceUuid;
+            return DefaultSppNewUuid;
+        }
+
+        private static bool IsSmepUuid(string uuid) =>
+            string.Equals(uuid.Trim().Trim('{', '}'), SmepSppUuid, StringComparison.OrdinalIgnoreCase);
 
         private Task? _loop; 
         private CancellationTokenSource _readerCancellation = new();
@@ -102,9 +118,10 @@ namespace GalaxyBudsClient.Platform.WindowsRT
                             if ((bool) deviceInfoUpdate.Properties["System.Devices.Aep.IsConnected"])
                             {
                                 Log.Debug($"WindowsRT.BluetoothService: Target device connected");
-                                await ConnectAsync(x.Address,
-                                    _service?.ServiceId?.AsString() ?? "{00001101-0000-1000-8000-00805F9B34FB}",
-                                    CancellationToken.None);
+                                var reconnectUuid = ResolveReconnectServiceUuid(
+                                    _service?.ServiceId?.AsString(),
+                                    _lastPrimaryServiceUuid);
+                                await ConnectAsync(x.Address, reconnectUuid, CancellationToken.None);
                             }
                             else
                             {
@@ -185,6 +202,11 @@ namespace GalaxyBudsClient.Platform.WindowsRT
                 return;
             }
             
+            if (!string.IsNullOrWhiteSpace(serviceUuid) && !IsSmepUuid(serviceUuid))
+            {
+                _lastPrimaryServiceUuid = serviceUuid;
+            }
+
             Connecting?.Invoke(this, EventArgs.Empty);
 
             try

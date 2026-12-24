@@ -79,6 +79,8 @@ public class SettingsData : ReactiveObject
     public string? LastDeviceMac { get => _lastDeviceMac; set => this.RaiseAndSetIfChanged(ref _lastDeviceMac, value); }
     private bool _autoEnableMultipoint;
     public bool AutoEnableMultipoint { get => _autoEnableMultipoint; set => this.RaiseAndSetIfChanged(ref _autoEnableMultipoint, value); }
+    private bool _reapplyCustomEqOnNoiseControlChange;
+    public bool ReapplyCustomEqOnNoiseControlChange { get => _reapplyCustomEqOnNoiseControlChange; set => this.RaiseAndSetIfChanged(ref _reapplyCustomEqOnNoiseControlChange, value); }
 
     
     /* Touch actions */

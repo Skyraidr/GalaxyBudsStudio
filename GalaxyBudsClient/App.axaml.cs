@@ -243,26 +243,44 @@ public class App : Application
         if(BluetoothImpl.Instance.DeviceSpec.Supports(Features.DebugSku))
             _ = BluetoothImpl.Instance.SendRequestAsync(MsgIds.DEBUG_SKU);
 
-        // Re-apply the saved custom EQ ONCE per connection. ExtendedStatusUpdate also arrives on
-        // routine state changes (case open/close, on-head, noise-control switches); re-pushing the
-        // EQ on every one caused an audible mid-session re-application. The firmware drops the
-        // custom table on power-cycle, so a single re-push per connect is enough.
+        // Re-apply the saved custom EQ ONCE per connection when appropriate. If the earbuds report
+        // an active non-flat preset (1..5), treat the earbuds/Wearable as authoritative so we never
+        // overwrite the user's phone-side preset on reconnect (Issue #720 Part A).
         if (!_customEqReapplied)
         {
             _customEqReapplied = true;
-            _ = ReapplyCustomEqualizerAsync();
+            if (BluetoothImpl.Instance.DeviceSpec.Supports(Features.CustomEqualizer) &&
+                ShouldReapplyCustomEqualizerOnConnect(e, BluetoothImpl.Instance.Device.Current))
+            {
+                _ = ReapplyCustomEqualizerAsync();
+            }
         }
     }
 
-    // The firmware drops the custom EQ band table on every noise-control switch (ANC/Ambient/Off),
-    // not just on power-cycle, so re-push it whenever the buds report a mode change. Listening to the
-    // dedicated NoiseControlUpdate signal avoids the case-open/on-head/battery churn that re-pushing
-    // on every ExtendedStatusUpdate caused.
+    internal static bool ShouldReapplyCustomEqualizerOnConnect(ExtendedStatusUpdateDecoder status, Device? device)
+    {
+        if (device == null)
+            return false;
+
+        // Wire modes 1..5 are active non-flat presets (Bass/Soft/Dynamic/Clear/Treble).
+        // Treat earbuds/Wearable as authoritative and clear stale CustomEqualizerEnabled.
+        if (status.EqualizerMode is >= 1 and <= 5)
+        {
+            device.CustomEqualizerEnabled = false;
+            return false;
+        }
+
+        return device.CustomEqualizerEnabled &&
+               device.CustomEqualizerBands is { Length: 9 };
+    }
+
+    // The firmware drops the custom EQ band table on every noise-control switch (ANC/Ambient/Off)
+    // on Buds4 Pro, but re-pushing unconditionally can overwrite phone-side custom curves.
+    // Keep this behind an explicit opt-in preference (default false).
     private void OnNoiseControlUpdate(object? sender, NoiseControlModes e)
     {
-        // Table-drop on NC switch only observed on Buds4 Pro; don't override phone-side
-        // EQ choices on other CustomEqualizer models where the table survives the switch.
-        if (BluetoothImpl.Instance.CurrentModel == Models.Buds4Pro)
+        if (BluetoothImpl.Instance.CurrentModel == Models.Buds4Pro &&
+            Settings.Data.ReapplyCustomEqOnNoiseControlChange)
             _ = ReapplyCustomEqualizerAsync();
     }
 

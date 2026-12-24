@@ -4,8 +4,10 @@ using System.Timers;
 using GalaxyBudsClient.Generated.I18N;
 using GalaxyBudsClient.Message.Decoder;
 using GalaxyBudsClient.Message.Encoder;
+using GalaxyBudsClient.Model.Constants;
 using GalaxyBudsClient.Model.Firmware;
 using GalaxyBudsClient.Platform;
+using GalaxyBudsClient.Utils.Extensions;
 using Serilog;
 
 namespace GalaxyBudsClient.Message;
@@ -232,6 +234,43 @@ public class FirmwareTransferManager
         }
     }
 
+    internal const string Buds4ProFirmwareBuildPrefix = "R640XXU0";
+
+    /// <summary>
+    /// Fail-closed firmware safety validation before any FOTA session is opened.
+    /// Rejects unidentifiable binaries, cross-model binaries, and non-R640XXU0 builds for Buds4 Pro.
+    /// </summary>
+    internal static FirmwareTransferException? ValidateBinaryForModel(FirmwareBinary binary, Models connectedModel)
+    {
+        if (binary.DetectedModel is not { } firmwareModel)
+        {
+            return new FirmwareTransferException(
+                FirmwareTransferException.ErrorCodes.VerifyFail,
+                "Firmware model could not be identified. Aborting installation to prevent device bricking.");
+        }
+
+        if (connectedModel == Models.NULL || firmwareModel != connectedModel)
+        {
+            return new FirmwareTransferException(
+                FirmwareTransferException.ErrorCodes.VerifyFail,
+                string.Format(
+                    Strings.FwSelectVerifyModelMismatchFail,
+                    firmwareModel.GetModelMetadataAttribute()?.Name ?? Strings.Unknown,
+                    connectedModel.GetModelMetadataAttribute()?.Name ?? Strings.Unknown));
+        }
+
+        if (connectedModel == Models.Buds4Pro &&
+            (string.IsNullOrWhiteSpace(binary.BuildName) ||
+             !binary.BuildName.StartsWith(Buds4ProFirmwareBuildPrefix, StringComparison.OrdinalIgnoreCase)))
+        {
+            return new FirmwareTransferException(
+                FirmwareTransferException.ErrorCodes.VerifyFail,
+                $"Galaxy Buds4 Pro firmware '{binary.BuildName}' failed the strict '{Buds4ProFirmwareBuildPrefix}' build prefix guard.");
+        }
+
+        return null;
+    }
+
     public async Task Install(FirmwareBinary binary)
     {
         if (!BluetoothImpl.Instance.IsConnected)
@@ -245,6 +284,14 @@ public class FirmwareTransferManager
         {
             Error?.Invoke(this, new FirmwareTransferException(FirmwareTransferException.ErrorCodes.InProgress,
                 Strings.FwFailPending));
+            return;
+        }
+
+        var connectedModel = DeviceMessageCache.Instance.DebugSku?.ModelFromSku() ?? BluetoothImpl.Instance.CurrentModel;
+        if (ValidateBinaryForModel(binary, connectedModel) is { } validationError)
+        {
+            Log.Error("FirmwareTransferManager.Install: Refusing FOTA_OPEN — {Message}", validationError.ErrorMessage);
+            Error?.Invoke(this, validationError);
             return;
         }
 

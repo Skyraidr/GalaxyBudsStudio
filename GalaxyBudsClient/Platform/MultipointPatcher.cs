@@ -79,13 +79,20 @@ public static class MultipointPatcher
     private const int VerifyWindowMs = 3000;
 
     /// <summary>
-    /// Restoring the regular session raises <see cref="BluetoothImpl.Connected"/> again. Without a
-    /// window in which that echo is ignored, the hook would immediately patch itself in a loop.
-    /// It also has to expire on its own, so that a failed restore cannot mute the hook for good.
+    /// Restoring the regular session raises <see cref="BluetoothImpl.Connected"/> again. A one-shot
+    /// flag suppresses only that single self-reconnect and is cleared immediately when consumed or
+    /// on any external disconnection/error, so quick (&lt;15 s) case redocks still re-apply <c>asVer</c>.
     /// </summary>
-    private const int SelfReconnectSuppressMs = 15000;
+    private static int _suppressNextSelfReconnect;
 
-    private static DateTime _suppressUntil = DateTime.MinValue;
+    internal static void ArmSelfReconnectSuppression() =>
+        Interlocked.Exchange(ref _suppressNextSelfReconnect, 1);
+
+    internal static void ClearSelfReconnectSuppression() =>
+        Interlocked.Exchange(ref _suppressNextSelfReconnect, 0);
+
+    internal static bool ConsumeSelfReconnectSuppression() =>
+        Interlocked.Exchange(ref _suppressNextSelfReconnect, 0) == 1;
 
     /// <summary>
     /// The SMEP channel is only exposed by models that also support renaming, which is the same
@@ -97,17 +104,23 @@ public static class MultipointPatcher
     public static void Init()
     {
         BluetoothImpl.Instance.Connected += OnConnected;
+        BluetoothImpl.Instance.Disconnected += OnDisconnected;
+        BluetoothImpl.Instance.BluetoothError += OnBluetoothError;
     }
+
+    private static void OnDisconnected(object? sender, string e) => ClearSelfReconnectSuppression();
+
+    private static void OnBluetoothError(object? sender, BluetoothException e) => ClearSelfReconnectSuppression();
 
     private static async void OnConnected(object? sender, EventArgs e)
     {
         try
         {
-            if (!Settings.Data.AutoEnableMultipoint)
+            /* Consume our own single restore reconnect; subsequent reconnects (including quick redocks) re-apply */
+            if (ConsumeSelfReconnectSuppression())
                 return;
 
-            /* Our own restore reconnects, and patching that would never terminate */
-            if (DateTime.UtcNow < _suppressUntil)
+            if (!Settings.Data.AutoEnableMultipoint)
                 return;
 
             if (!IsSupportedByCurrentDevice)
@@ -350,8 +363,11 @@ public static class MultipointPatcher
 
             if (reconnect)
             {
-                _suppressUntil = DateTime.UtcNow.AddMilliseconds(SelfReconnectSuppressMs);
-                await bt.ConnectAsync();
+                ArmSelfReconnectSuppression();
+                if (!await bt.ConnectAsync())
+                {
+                    ClearSelfReconnectSuppression();
+                }
             }
         }
         catch (Exception ex)

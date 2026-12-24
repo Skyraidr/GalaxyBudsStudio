@@ -195,21 +195,13 @@ public partial class FirmwarePageViewModel : SubPageViewModelBase
          * during setup using the "Advanced" menu for troubleshooting. If available, we use the SKU instead.
          */
         var connectedModel = DeviceMessageCache.Instance.DebugSku?.ModelFromSku() ?? BluetoothImpl.Instance.CurrentModel;
-        var firmwareModel = binary.DetectedModel;
-        if (firmwareModel == null)
+        if (FirmwareTransferManager.ValidateBinaryForModel(binary, connectedModel) is { } validationError)
         {
-            Log.Warning("FirmwareSelectionPage.PrepareInstallation: Firmware model is null; skipping verification");
-        }
-        else if(connectedModel != firmwareModel)
-        {
+            Log.Error("FirmwareSelectionPage.PrepareInstallation: Firmware rejected — {Message}", validationError.ErrorMessage);
             await new MessageBox
             {
                 Title = Strings.FwSelectVerifyFail,
-                Description = string.Format(
-                    Strings.FwSelectVerifyModelMismatchFail, 
-                    firmwareModel.Value.GetModelMetadataAttribute()?.Name ?? Strings.Unknown, 
-                    connectedModel.GetModelMetadataAttribute()?.Name
-                )
+                Description = validationError.ErrorMessage
             }.ShowAsync();
             return;
         }
@@ -284,7 +276,7 @@ public partial class FirmwarePageViewModel : SubPageViewModelBase
         // The device can change while the confirmation dialog is open.
         var model = DeviceMessageCache.Instance.DebugSku?.ModelFromSku() ?? BluetoothImpl.Instance.CurrentModel;
         if (DeviceSpecHelper.FindByModel(model)?.Supports(Features.FirmwareUpdates) != true ||
-            binary.DetectedModel is { } target && target != model)
+            FirmwareTransferManager.ValidateBinaryForModel(binary, model) != null)
         {
             await new MessageBox
             {
