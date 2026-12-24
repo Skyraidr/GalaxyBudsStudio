@@ -459,3 +459,8 @@ iOSInjectionProject/
 
 # macOS publish output (installers/bundles)
 bin_osx*/
+
+# Compiled native DSP binaries (built from native/buds-mic-dsp)
+GalaxyBudsClient.Platform.Windows/runtimes/**/native/buds_mic_dsp.dll
+android-shizuku-audio/**/jniLibs/**/libbuds_mic_dsp.so
+GalaxyBudsClient.Android/libs/**/libbuds_mic_dsp.so

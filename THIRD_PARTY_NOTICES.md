@@ -14,11 +14,20 @@ All linked libraries, crates, and bundled assets must use GPL-3.0-compatible lic
 Inherited from upstream `GalaxyBudsClient` (`*.csproj` NuGet package references). Any new NuGet packages added in Phases 2–5 will be enumerated here before merging.
 
 ## Rust Native DSP Crates (`native/buds-mic-dsp`)
-*Phase 1 stub workspace — no external crates linked yet.*
-Planned Phase 2–3 crates to be documented with exact versions upon addition:
-- `nnnoiseless` (BSD-3-Clause) — RNNoise speech enhancement
-- `ort` (Apache-2.0 / MIT) — ONNX Runtime bindings for GTCRN / optional DeepFilterNet3_ll
-- `rubato` (MIT) or SpeexDSP bindings — Polyphase windowed-sinc resampling
+- **`nnnoiseless` v0.5.2**
+  - License: BSD-3-Clause
+  - Copyright: Joe Neeman & Xiph.Org Foundation (RNNoise)
+  - URL: https://crates.io/crates/nnnoiseless
+- **`rustfft` v6.4.1**
+  - License: MIT OR Apache-2.0
+  - Copyright: Elliott Mahler & contributors
+  - URL: https://crates.io/crates/rustfft
+- **`ort` v2.0.0-rc.15** (`load-dynamic`, no bundled proprietary binaries)
+  - License: MIT OR Apache-2.0
+  - Copyright: pyke.io & contributors
+  - URL: https://crates.io/crates/ort
+
+Planned Phase 3 crates to be documented with exact versions upon addition:
 - `ringbuf` (Apache-2.0 / MIT) — Lock-free SPSC ring buffer
 - `wasapi` (`wasapi-rs`, MIT) — Windows WASAPI shared-mode audio
 

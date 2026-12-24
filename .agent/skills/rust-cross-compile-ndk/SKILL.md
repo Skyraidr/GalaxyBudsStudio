@@ -38,7 +38,9 @@ cargo build --manifest-path native/buds-mic-dsp/Cargo.toml -p dsp-ffi --release 
 
 ### Build Android JNI `.so` Libraries (`dsp-ffi` with Android feature)
 ```powershell
-cargo ndk -t arm64-v8a -t armeabi-v7a -o android-shizuku-audio/userservice/src/main/jniLibs build --manifest-path native/buds-mic-dsp/Cargo.toml -p dsp-ffi --release --no-default-features --features android-jni
+Push-Location native/buds-mic-dsp
+cargo ndk -t arm64-v8a -t armeabi-v7a -o ../../android-shizuku-audio/userservice/src/main/jniLibs build -p dsp-ffi --release --no-default-features --features android-jni
+Pop-Location
 ```
 
 ## Guardrails
