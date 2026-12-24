@@ -5,11 +5,15 @@
 //! - spin-wait disabled (`with_intra_op_spinning(false)`, `with_inter_op_spinning(false)`)
 //!
 //! All STFT/iSTFT and recurrent cache buffers (`conv_cache`, `tra_cache`, `inter_cache`)
-//! are pre-allocated at initialization. When no ONNX weights are loaded yet, operates
-//! as a zero-allocation perfect-reconstruction STFT passthrough so the pipeline stays
-//! deterministic and testable without bundled weights.
+//! are pre-allocated at initialization.
+//!
+//! Production pipelines NEVER silently pass through STFT identity (0% NC): when ONNX weights or
+//! the dynamic `onnxruntime` library are unavailable, `DspPipeline` returns
+//! `PipelineStatus::FallbackToRnnoise` and executes Tier 1 RNNoise. STFT identity mode is
+//! strictly opt-in via `GtcrnEnhancer::new_for_stft_identity_test()` for unit/comb-filter tests.
 
 use core::f32::consts::PI;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::Arc;
 use rustfft::{num_complex::Complex, Fft, FftPlanner};
@@ -43,6 +47,14 @@ impl core::fmt::Display for GtcrnLoadError {
 
 impl std::error::Error for GtcrnLoadError {}
 
+/// Non-silent error returned by `GtcrnEnhancer::process_hop` if called without a loaded ONNX
+/// model outside unit-test STFT identity mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GtcrnProcessError {
+    ModelNotLoaded,
+    InferenceFailed,
+}
+
 /// 16 kHz streaming GTCRN enhancer with 512-pt sqrt-Hann STFT/iSTFT and pre-allocated state.
 pub struct GtcrnEnhancer {
     fft_fwd: Arc<dyn Fft<f32>>,
@@ -62,6 +74,7 @@ pub struct GtcrnEnhancer {
 
     gain_shaper: SpectralGainShaper,
     last_vad: f32,
+    test_identity_mode: bool,
 
     #[cfg(feature = "onnx-gtcrn")]
     env: Option<ort::environment::Environment>,
@@ -79,7 +92,19 @@ impl GtcrnEnhancer {
     /// Exact overlap-add algorithmic delay of 512-pt / 256-hop STFT+iSTFT (`256` samples = 16.0 ms).
     pub const ALGO_DELAY_SAMPLES: usize = GTCRN_HOP_SIZE;
 
+    /// Constructs a production GTCRN enhancer (`test_identity_mode = false`).
+    /// Must have an ONNX model loaded via `load_model_from_file()` before `process_hop()` succeeds.
     pub fn new() -> Self {
+        Self::new_internal(false)
+    }
+
+    /// Constructs a GTCRN enhancer in STFT identity passthrough mode strictly for unit tests
+    /// verifying STFT/iSTFT perfect reconstruction, zero allocations, and comb-filter phase alignment.
+    pub fn new_for_stft_identity_test() -> Self {
+        Self::new_internal(true)
+    }
+
+    fn new_internal(test_identity_mode: bool) -> Self {
         let mut planner = FftPlanner::<f32>::new();
         let fft_fwd = planner.plan_fft_forward(GTCRN_FFT_SIZE);
         let fft_inv = planner.plan_fft_inverse(GTCRN_FFT_SIZE);
@@ -109,6 +134,7 @@ impl GtcrnEnhancer {
             inter_cache: vec![0.0_f32; INTER_CACHE_LEN],
             gain_shaper: SpectralGainShaper::new(GTCRN_FREQ_BINS),
             last_vad: 0.0,
+            test_identity_mode,
             #[cfg(feature = "onnx-gtcrn")]
             env: None,
             #[cfg(feature = "onnx-gtcrn")]
@@ -116,6 +142,7 @@ impl GtcrnEnhancer {
         }
     }
 
+    #[inline]
     pub fn is_model_loaded(&self) -> bool {
         #[cfg(feature = "onnx-gtcrn")]
         {
@@ -125,6 +152,11 @@ impl GtcrnEnhancer {
         {
             false
         }
+    }
+
+    #[inline]
+    pub fn is_test_identity_mode(&self) -> bool {
+        self.test_identity_mode
     }
 
     pub fn reset(&mut self) {
@@ -142,6 +174,9 @@ impl GtcrnEnhancer {
     /// Loads `gtcrn_simple.onnx` from disk (must only be called off the audio thread).
     /// Configures ONNX Runtime strictly per `PLAN.md`:
     /// `ORT_SEQUENTIAL`, `intra_op = 1`, `inter_op = 1`, spin-wait disabled.
+    ///
+    /// Returns `Err(GtcrnLoadError)` cleanly if either the `.onnx` weights file OR the
+    /// dynamic `onnxruntime` shared library is unavailable.
     #[cfg(feature = "onnx-gtcrn")]
     pub fn load_model_from_file<P: AsRef<Path>>(&mut self, path: P) -> Result<(), GtcrnLoadError> {
         use ort::session::{builder::GraphOptimizationLevel, Session};
@@ -153,45 +188,61 @@ impl GtcrnEnhancer {
             });
         }
 
-        let env = ort::init()
-            .with_name("buds_mic_dsp_gtcrn")
-            .build()
-            .map_err(|e| GtcrnLoadError {
-                message: format!("Failed to initialize ONNX Runtime environment: {e}"),
-            })?;
+        // Guard dynamic ONNX Runtime initialization against both Result::Err and loader panics
+        // when `onnxruntime.dll` / `libonnxruntime.so` is not present on the host system.
+        let load_res = catch_unwind(AssertUnwindSafe(|| -> Result<_, GtcrnLoadError> {
+            let env = ort::init()
+                .with_name("buds_mic_dsp_gtcrn")
+                .build()
+                .map_err(|e| GtcrnLoadError {
+                    message: format!("Failed to initialize ONNX Runtime environment: {e}"),
+                })?;
 
-        let session = Session::builder(&env)
-            .map_err(|e| GtcrnLoadError {
-                message: format!("Failed to create ONNX SessionBuilder: {e}"),
-            })?
-            .with_optimization_level(GraphOptimizationLevel::Level3)
-            .map_err(|e| GtcrnLoadError {
-                message: format!("Failed to set optimization level: {e}"),
-            })?
-            .with_parallel_execution(false)
-            .map_err(|e| GtcrnLoadError {
-                message: format!("Failed to set ORT_SEQUENTIAL: {e}"),
-            })?
-            .with_intra_threads(1)
-            .map_err(|e| GtcrnLoadError {
-                message: format!("Failed to set intra_op=1: {e}"),
-            })?
-            .with_inter_threads(1)
-            .map_err(|e| GtcrnLoadError {
-                message: format!("Failed to set inter_op=1: {e}"),
-            })?
-            .with_intra_op_spinning(false)
-            .map_err(|e| GtcrnLoadError {
-                message: format!("Failed to disable intra_op spinning: {e}"),
-            })?
-            .with_inter_op_spinning(false)
-            .map_err(|e| GtcrnLoadError {
-                message: format!("Failed to disable inter_op spinning: {e}"),
-            })?
-            .commit_from_file(path_ref)
-            .map_err(|e| GtcrnLoadError {
-                message: format!("Failed to load GTCRN model '{}': {e}", path_ref.display()),
-            })?;
+            let session = Session::builder(&env)
+                .map_err(|e| GtcrnLoadError {
+                    message: format!("Failed to create ONNX SessionBuilder: {e}"),
+                })?
+                .with_optimization_level(GraphOptimizationLevel::Level3)
+                .map_err(|e| GtcrnLoadError {
+                    message: format!("Failed to set optimization level: {e}"),
+                })?
+                .with_parallel_execution(false)
+                .map_err(|e| GtcrnLoadError {
+                    message: format!("Failed to set ORT_SEQUENTIAL: {e}"),
+                })?
+                .with_intra_threads(1)
+                .map_err(|e| GtcrnLoadError {
+                    message: format!("Failed to set intra_op=1: {e}"),
+                })?
+                .with_inter_threads(1)
+                .map_err(|e| GtcrnLoadError {
+                    message: format!("Failed to set inter_op=1: {e}"),
+                })?
+                .with_intra_op_spinning(false)
+                .map_err(|e| GtcrnLoadError {
+                    message: format!("Failed to disable intra_op spinning: {e}"),
+                })?
+                .with_inter_op_spinning(false)
+                .map_err(|e| GtcrnLoadError {
+                    message: format!("Failed to disable inter_op spinning: {e}"),
+                })?
+                .commit_from_file(path_ref)
+                .map_err(|e| GtcrnLoadError {
+                    message: format!("Failed to load GTCRN model '{}': {e}", path_ref.display()),
+                })?;
+
+            Ok((env, session))
+        }));
+
+        let (env, session) = match load_res {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(err)) => return Err(err),
+            Err(_) => {
+                return Err(GtcrnLoadError {
+                    message: "Dynamic ONNX Runtime library is unavailable on this host.".into(),
+                });
+            }
+        };
 
         self.env = Some(env);
         self.session = Some(session);
@@ -201,21 +252,32 @@ impl GtcrnEnhancer {
 
     #[cfg(not(feature = "onnx-gtcrn"))]
     pub fn load_model_from_file<P: AsRef<Path>>(&mut self, _path: P) -> Result<(), GtcrnLoadError> {
+        let _ = catch_unwind;
+        let _ = AssertUnwindSafe(());
         Err(GtcrnLoadError {
-            message: "GTCRN ONNX support was disabled at compile time (feature `onnx-gtcrn` off).".into(),
+            message:
+                "GTCRN ONNX support was disabled at compile time (feature `onnx-gtcrn` off)."
+                    .into(),
         })
     }
 
     /// Processes exactly one 256-sample (16 ms) hop at 16 kHz into `output`.
     /// Applies per-bin spectral gain clamping (`g_min`), temporal decay (`0.6`),
     /// and progressive post-filter (`beta`) directly in the STFT domain.
+    ///
+    /// Returns `Err(GtcrnProcessError::ModelNotLoaded)` when called without a loaded ONNX model
+    /// outside unit-test STFT identity mode.
     pub fn process_hop(
         &mut self,
         input: &[f32; GTCRN_HOP_SIZE],
         output: &mut [f32; GTCRN_HOP_SIZE],
         g_min: f32,
         beta: f32,
-    ) -> f32 {
+    ) -> Result<f32, GtcrnProcessError> {
+        if !self.is_model_loaded() && !self.test_identity_mode {
+            return Err(GtcrnProcessError::ModelNotLoaded);
+        }
+
         // Shift analysis buffer left by one hop and append new 256 samples.
         self.analysis_buf.copy_within(GTCRN_HOP_SIZE..GTCRN_FFT_SIZE, 0);
         self.analysis_buf[GTCRN_HOP_SIZE..GTCRN_FFT_SIZE].copy_from_slice(input);
@@ -233,13 +295,15 @@ impl GtcrnEnhancer {
             self.mix_ri[2 * k + 1] = self.fft_buf[k].im;
         }
 
-        // Run GTCRN ONNX inference if a model is loaded; otherwise clean identity passthrough.
+        // Run GTCRN ONNX inference if a model is loaded; STFT identity is strictly for unit-test mode.
         let inferred = self.run_onnx_if_loaded();
-        if !inferred {
-            self.enh_ri.copy_from_slice(&self.mix_ri);
-        } else {
+        if inferred {
             self.gain_shaper
                 .shape_complex_spectrum(&self.mix_ri, &mut self.enh_ri, g_min, beta);
+        } else if self.test_identity_mode {
+            self.enh_ri.copy_from_slice(&self.mix_ri);
+        } else {
+            return Err(GtcrnProcessError::InferenceFailed);
         }
 
         // Estimate VAD probability from speech-band energy ratio (300 Hz .. 3400 Hz -> bins 10..109).
@@ -281,7 +345,7 @@ impl GtcrnEnhancer {
                 self.fft_buf[i + GTCRN_HOP_SIZE].re * inv_n * self.window[i + GTCRN_HOP_SIZE];
         }
 
-        self.last_vad
+        Ok(self.last_vad)
     }
 
     #[cfg(feature = "onnx-gtcrn")]

@@ -30,9 +30,9 @@ public sealed class BudsDspSession : IDisposable
     private readonly BudsDspSafeHandle _handle;
     private bool _disposed;
 
-    public uint InputSampleRateHz { get; }
+    public uint InputSampleRateHz { get; private set; }
     public uint OutputSampleRateHz { get; }
-    public BudsDspTier Tier { get; }
+    public BudsDspTier Tier { get; private set; }
 
     public BudsDspSession(uint inputSampleRateHz, uint outputSampleRateHz = 48_000, BudsDspTier tier = BudsDspTier.Rnnoise)
     {
@@ -96,6 +96,18 @@ public sealed class BudsDspSession : IDisposable
         return (BudsDspStatus)BudsDspNative.Reset(_handle.DangerousGetHandle());
     }
 
+    public BudsDspStatus Reconfigure(uint inputSampleRateHz, BudsDspTier tier)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var status = (BudsDspStatus)BudsDspNative.Reconfigure(_handle.DangerousGetHandle(), inputSampleRateHz, (uint)tier);
+        if (status >= BudsDspStatus.Ok)
+        {
+            InputSampleRateHz = inputSampleRateHz;
+            Tier = status == BudsDspStatus.FallbackToRnnoise ? BudsDspTier.Rnnoise : tier;
+        }
+        return status;
+    }
+
     public unsafe BudsDspStatus LoadGtcrnModel(string modelPath)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -105,7 +117,55 @@ public sealed class BudsDspSession : IDisposable
         var utf8 = Encoding.UTF8.GetBytes(modelPath);
         fixed (byte* ptr = utf8)
         {
-            return (BudsDspStatus)BudsDspNative.LoadGtcrnModel(_handle.DangerousGetHandle(), ptr, (nuint)utf8.Length);
+            var status = (BudsDspStatus)BudsDspNative.LoadGtcrnModel(_handle.DangerousGetHandle(), ptr, (nuint)utf8.Length);
+            if (status == BudsDspStatus.Ok)
+                Tier = BudsDspTier.Gtcrn;
+            else if (status == BudsDspStatus.FallbackToRnnoise)
+                Tier = BudsDspTier.Rnnoise;
+            return status;
+        }
+    }
+
+    public unsafe BudsDspStatus LoadDfn3Model(string modelPath)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (string.IsNullOrWhiteSpace(modelPath))
+            return BudsDspStatus.InvalidArgument;
+
+        var utf8 = Encoding.UTF8.GetBytes(modelPath);
+        fixed (byte* ptr = utf8)
+        {
+            var status = (BudsDspStatus)BudsDspNative.LoadDfn3Model(_handle.DangerousGetHandle(), ptr, (nuint)utf8.Length);
+            if (status == BudsDspStatus.Ok)
+                Tier = BudsDspTier.DeepFilterNet3Ll;
+            else if (status == BudsDspStatus.FallbackToRnnoise)
+                Tier = BudsDspTier.Rnnoise;
+            return status;
+        }
+    }
+
+    /// <summary>
+    /// Offline-only i16 processing helper for automated verification tests and JNI parity.
+    /// </summary>
+    internal unsafe BudsDspStatus ProcessOfflineI16(ReadOnlySpan<short> input, Span<short> output, out int written)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        written = 0;
+        if (input.IsEmpty || output.IsEmpty)
+            return BudsDspStatus.Ok;
+
+        fixed (short* inPtr = input)
+        fixed (short* outPtr = output)
+        {
+            var status = (BudsDspStatus)BudsDspNative.ProcessI16(
+                _handle.DangerousGetHandle(),
+                inPtr,
+                (nuint)input.Length,
+                outPtr,
+                (nuint)output.Length,
+                out var nativeWritten);
+            written = (int)nativeWritten;
+            return status;
         }
     }
 

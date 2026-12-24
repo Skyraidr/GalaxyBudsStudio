@@ -1,18 +1,37 @@
 //! Phase 2 Gate Tests:
 //! - Exact 0–100% slider math (`atten_lim_db`, `g_min`, `beta(s)`, 10 ms smoother)
-//! - Speech+noise monotonic suppression via RNNoise
+//! - Stationary noise attenuation `>= 15 dB` at `s = 1.0` for RNNoise (printed)
+//! - `SpectralGainShaper` exact `g_min` enforcement without double application
 //! - 120 Hz Butterworth HPF response
 //! - Polyphase resampler stopband image rejection (>80 dB)
-//! - Safety limiter `-1 dBFS` clamp, hysteresis noise gate, 5-band mic EQ
-//! - GTCRN STFT perfect reconstruction & graceful error on missing ONNX model
+//! - Safety limiter `-1 dBFS` clamp
+//! - GTCRN missing-model / missing-runtime RNNoise fallback + unit-test-only STFT identity
+//! - Tier 3 (`dfn3`) external model-path loader hook
 
 use core::f32::consts::PI;
 use dsp_core::biquad::Biquad;
 use dsp_core::dynamics::SafetyLimiter;
-use dsp_core::gtcrn::{GtcrnEnhancer, GTCRN_HOP_SIZE};
+use dsp_core::gtcrn::{GtcrnEnhancer, GtcrnProcessError, GTCRN_HOP_SIZE};
 use dsp_core::resampler::PolyphaseResampler;
-use dsp_core::slider::{atten_lim_db, gain_floor, post_filter_beta, GainFloorSmoother};
-use dsp_core::{DspParams, DspPipeline, EnhancerTier};
+use dsp_core::slider::{
+    atten_lim_db, gain_floor, post_filter_beta, GainFloorSmoother, SpectralGainShaper,
+};
+use dsp_core::{DspParams, DspPipeline, EngineTier, PipelineStatus};
+
+fn generate_stationary_room_noise(len: usize) -> Vec<f32> {
+    let mut rng: u32 = 0x1234_5678;
+    let mut lp = 0.0_f32;
+    let mut noise = vec![0.0_f32; len];
+    for s in &mut noise {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        let u = (rng as f32) * (2.0 / u32::MAX as f32) - 1.0;
+        lp = 0.85 * lp + 0.15 * u;
+        *s = lp * 0.12;
+    }
+    noise
+}
 
 #[test]
 fn suppression_slider_math_matches_plan_spec() {
@@ -38,34 +57,24 @@ fn suppression_slider_math_matches_plan_spec() {
         (1.0 - first) < 0.01,
         "First sample after 0->100% step moved too abruptly: {first}"
     );
-    // After 1 time constant (480 samples = 10 ms), should move ~63.2% toward target (0.001).
     let mut v = first;
     for _ in 1..480 {
         v = smoother.next_sample();
     }
     let expected = 0.001 + (1.0 - 0.001) * (-1.0_f32).exp();
-    assert!((v - expected).abs() < 0.01, "Expected ~{expected:.4} after 1 tau, got {v:.4}");
+    assert!(
+        (v - expected).abs() < 0.01,
+        "Expected ~{expected:.4} after 1 tau, got {v:.4}"
+    );
 }
 
 #[test]
-fn rnnoise_suppresses_stationary_noise_monotonically_with_slider() {
-    // Realistic stationary room/fan noise (1-pole low-passed pink-ish noise, ~-30 dBFS)
-    // rather than flat 24 kHz white hiss (which mimics unvoiced fricatives to RNNoise).
+fn rnnoise_suppresses_stationary_noise_at_least_15db_and_monotonically_with_slider() {
     let total = 480 * 80; // 800 ms so RNNoise GRU adapts cleanly
-    let mut rng: u32 = 0x1234_5678;
-    let mut lp = 0.0_f32;
-    let mut noise = vec![0.0_f32; total];
-    for s in &mut noise {
-        rng ^= rng << 13;
-        rng ^= rng >> 17;
-        rng ^= rng << 5;
-        let u = (rng as f32) * (2.0 / u32::MAX as f32) - 1.0;
-        lp = 0.85 * lp + 0.15 * u;
-        *s = lp * 0.12;
-    }
+    let noise = generate_stationary_room_noise(total);
 
     let measure_rms = |strength: f32| -> f32 {
-        let mut dsp = DspPipeline::with_config(48_000, 48_000, EnhancerTier::Rnnoise);
+        let mut dsp = DspPipeline::with_config(48_000, 48_000, EngineTier::Rnnoise);
         let mut params = DspParams::default();
         params.suppression_strength = strength;
         dsp.snap_params(params);
@@ -79,8 +88,46 @@ fn rnnoise_suppresses_stationary_noise_monotonically_with_slider() {
     let rms_50 = measure_rms(0.5);
     let rms_100 = measure_rms(1.0);
 
-    assert!(rms_50 < rms_0 * 0.35, "Expected >9 dB reduction at 50%: rms_0={rms_0:.5}, rms_50={rms_50:.5}");
-    assert!(rms_100 < rms_50 * 0.45, "Expected stronger reduction at 100% than 50%: rms_50={rms_50:.5}, rms_100={rms_100:.5}");
+    let atten_50_db = 20.0 * (rms_0 / rms_50.max(1e-12)).log10();
+    let atten_100_db = 20.0 * (rms_0 / rms_100.max(1e-12)).log10();
+    println!(
+        "[SNR GATE] RNNoise stationary noise attenuation: s=0.5 -> {atten_50_db:.2} dB, s=1.0 -> {atten_100_db:.2} dB (rms_0={rms_0:.5}, rms_50={rms_50:.5}, rms_100={rms_100:.5})"
+    );
+
+    assert!(
+        atten_50_db > 9.0,
+        "Expected >9 dB reduction at s=0.5, got {atten_50_db:.2} dB"
+    );
+    assert!(
+        atten_100_db > atten_50_db + 5.0,
+        "Expected monotonic suppression increase from s=0.5 ({atten_50_db:.2} dB) to s=1.0 ({atten_100_db:.2} dB)"
+    );
+    assert!(
+        atten_100_db >= 15.0,
+        "Phase 2 Gate requires >= 15.0 dB stationary noise attenuation at s=1.0, got {atten_100_db:.2} dB"
+    );
+}
+
+#[test]
+fn spectral_gain_shaper_enforces_exact_g_min_floor_once() {
+    // Verify STFT SpectralGainShaper clamps G_raw=0 strictly to g_min(0.5) = 0.086964 (-21.21 dB)
+    // after temporal decay settles, confirming g_min is applied exactly once on STFT mask tiers.
+    let mut shaper = SpectralGainShaper::new(8);
+    let g_min_50 = gain_floor(0.5);
+    let mix_ri = [1.0_f32, 0.0].repeat(8);
+    let mut enh_ri = [0.0_f32; 16];
+
+    for _ in 0..25 {
+        enh_ri.fill(0.0);
+        shaper.shape_complex_spectrum(&mix_ri, &mut enh_ri, g_min_50, 0.0);
+    }
+
+    let resulting_gain = enh_ri[0];
+    let resulting_db = -20.0 * resulting_gain.log10();
+    assert!(
+        (resulting_gain - g_min_50).abs() < 1e-4,
+        "Expected exact g_min={g_min_50:.5}, got {resulting_gain:.5} ({resulting_db:.2} dB)"
+    );
 }
 
 #[test]
@@ -113,7 +160,6 @@ fn hpf_120hz_butterworth_response_is_accurate() {
 
 #[test]
 fn polyphase_resampler_achieves_over_80db_image_rejection() {
-    // Upsample a 3 kHz tone from 16 kHz -> 48 kHz; check imaging mirror at 13 kHz (16 - 3 kHz).
     let mut resamp = PolyphaseResampler::new(16_000, 48_000);
     let n_in = 4096;
     let mut input = vec![0.0_f32; n_in];
@@ -129,7 +175,6 @@ fn polyphase_resampler_achieves_over_80db_image_rejection() {
         let mut im = 0.0_f64;
         let len = steady.len() as f64;
         for (i, &x) in steady.iter().enumerate() {
-            // Blackman window to suppress spectral leakage below -92 dB.
             let w = 0.42
                 - 0.5 * (2.0 * core::f64::consts::PI * i as f64 / len).cos()
                 + 0.08 * (4.0 * core::f64::consts::PI * i as f64 / len).cos();
@@ -153,7 +198,7 @@ fn polyphase_resampler_achieves_over_80db_image_rejection() {
 #[test]
 fn safety_limiter_clamps_hot_signal_at_minus_1_dbfs() {
     let mut lim = SafetyLimiter::new(48_000.0);
-    lim.set_makeup_gain_db(12.0); // ~4x boost
+    lim.set_makeup_gain_db(12.0);
     let mut max_out = 0.0_f32;
     for i in 0..4800 {
         let x = 0.9 * (2.0 * PI * 440.0 * i as f32 / 48_000.0).sin();
@@ -168,31 +213,90 @@ fn safety_limiter_clamps_hot_signal_at_minus_1_dbfs() {
 }
 
 #[test]
-fn gtcrn_stft_perfect_reconstruction_and_missing_model_error() {
-    let mut gtcrn = GtcrnEnhancer::new();
-    assert!(!gtcrn.is_model_loaded());
-    let err = gtcrn.load_model_from_file("nonexistent_gtcrn_model.onnx");
-    assert!(err.is_err(), "Expected error when loading missing ONNX file");
+fn gtcrn_missing_model_falls_back_to_rnnoise_and_stft_identity_is_test_only() {
+    // 1. Production GtcrnEnhancer refuses to silently passthrough STFT identity when unloaded.
+    let mut prod_gtcrn = GtcrnEnhancer::new();
+    assert!(!prod_gtcrn.is_model_loaded());
+    assert!(!prod_gtcrn.is_test_identity_mode());
+    let h_in = [0.0_f32; GTCRN_HOP_SIZE];
+    let mut h_out = [0.0_f32; GTCRN_HOP_SIZE];
+    assert_eq!(
+        prod_gtcrn.process_hop(&h_in, &mut h_out, 0.0, 0.0),
+        Err(GtcrnProcessError::ModelNotLoaded)
+    );
+    assert!(prod_gtcrn.load_model_from_file("nonexistent_gtcrn_model.onnx").is_err());
 
-    let total = GTCRN_HOP_SIZE * 16;
-    let mut input = vec![0.0_f32; total];
+    // 2. DspPipeline requesting Gtcrn without loaded weights returns explicit FallbackToRnnoise
+    //    and actively suppresses stationary noise via Tier 1 RNNoise (NOT 0% NC!).
+    let (mut dsp, init_status) = DspPipeline::with_config_status(48_000, 48_000, EngineTier::Gtcrn);
+    assert_eq!(init_status, PipelineStatus::FallbackToRnnoise);
+    assert_eq!(dsp.tier(), EngineTier::Rnnoise);
+    assert_eq!(dsp.requested_tier(), EngineTier::Gtcrn);
+
+    // Missing file load -> explicit FallbackToRnnoise
+    assert_eq!(
+        dsp.load_gtcrn_model("nonexistent_gtcrn_model.onnx"),
+        PipelineStatus::FallbackToRnnoise
+    );
+    assert_eq!(dsp.tier(), EngineTier::Rnnoise);
+    assert!(dsp.last_load_error().is_some());
+
+    // Existing invalid/unreadable dummy .onnx file (exercises ort dynamic runtime unavailability)
+    let tmp_onnx = std::env::temp_dir().join("buds_studio_dummy_gtcrn_test.onnx");
+    std::fs::write(&tmp_onnx, b"not-a-valid-onnx-model").unwrap();
+    let status_dummy = dsp.load_gtcrn_model(&tmp_onnx);
+    let _ = std::fs::remove_file(&tmp_onnx);
+    assert_eq!(status_dummy, PipelineStatus::FallbackToRnnoise);
+    assert_eq!(dsp.tier(), EngineTier::Rnnoise);
+
+    // Verify fallback pipeline actually delivers >= 15 dB noise reduction via RNNoise!
+    let total = 480 * 80;
+    let noise = generate_stationary_room_noise(total);
+    let mut params = DspParams::default();
+    params.suppression_strength = 1.0;
+    dsp.snap_params(params);
+    let mut out = vec![0.0_f32; total + 480];
+    let written = dsp.process(&noise, &mut out);
+    let in_tail = &noise[written / 2..written];
+    let out_tail = &out[written / 2..written];
+    let in_rms = (in_tail.iter().map(|&x| x * x).sum::<f32>() / in_tail.len() as f32).sqrt();
+    let out_rms = (out_tail.iter().map(|&x| x * x).sum::<f32>() / out_tail.len() as f32).sqrt();
+    let fallback_nr_db = 20.0 * (in_rms / out_rms.max(1e-12)).log10();
+    assert!(
+        fallback_nr_db >= 15.0,
+        "GTCRN fallback to RNNoise must suppress >= 15 dB (not 0% NC), got {fallback_nr_db:.2} dB"
+    );
+
+    // 3. Tier 3 DeepFilterNet3_ll external model-path hook also falls back cleanly to RNNoise.
+    assert_eq!(
+        dsp.load_dfn3_model("nonexistent_dfn3_ll.tar.gz"),
+        PipelineStatus::FallbackToRnnoise
+    );
+    assert_eq!(dsp.requested_tier(), EngineTier::DeepFilterNet3Ll);
+    assert_eq!(dsp.tier(), EngineTier::Rnnoise);
+
+    // 4. Unit-test-only STFT identity mode still achieves exact < 1e-5 perfect reconstruction.
+    let mut test_gtcrn = GtcrnEnhancer::new_for_stft_identity_test();
+    assert!(test_gtcrn.is_test_identity_mode());
+    let total_16k = GTCRN_HOP_SIZE * 16;
+    let mut input = vec![0.0_f32; total_16k];
     for (i, s) in input.iter_mut().enumerate() {
         *s = 0.4 * (2.0 * PI * 750.0 * i as f32 / 16_000.0).sin()
             + 0.25 * (2.0 * PI * 2100.0 * i as f32 / 16_000.0).sin();
     }
-    let mut output = vec![0.0_f32; total];
-    let mut h_in = [0.0_f32; GTCRN_HOP_SIZE];
-    let mut h_out = [0.0_f32; GTCRN_HOP_SIZE];
-    for c in 0..(total / GTCRN_HOP_SIZE) {
+    let mut output = vec![0.0_f32; total_16k];
+    let mut hop_in = [0.0_f32; GTCRN_HOP_SIZE];
+    let mut hop_out = [0.0_f32; GTCRN_HOP_SIZE];
+    for c in 0..(total_16k / GTCRN_HOP_SIZE) {
         let off = c * GTCRN_HOP_SIZE;
-        h_in.copy_from_slice(&input[off..off + GTCRN_HOP_SIZE]);
-        gtcrn.process_hop(&h_in, &mut h_out, 0.0, 0.0);
-        output[off..off + GTCRN_HOP_SIZE].copy_from_slice(&h_out);
+        hop_in.copy_from_slice(&input[off..off + GTCRN_HOP_SIZE]);
+        assert!(test_gtcrn.process_hop(&hop_in, &mut hop_out, 0.0, 0.0).is_ok());
+        output[off..off + GTCRN_HOP_SIZE].copy_from_slice(&hop_out);
     }
 
     let lag = GtcrnEnhancer::ALGO_DELAY_SAMPLES;
     let mut max_err = 0.0_f32;
-    for i in (lag * 2)..(total - lag) {
+    for i in (lag * 2)..(total_16k - lag) {
         let err = (output[i] - input[i - lag]).abs();
         max_err = max_err.max(err);
     }

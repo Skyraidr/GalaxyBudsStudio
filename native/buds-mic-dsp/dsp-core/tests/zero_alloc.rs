@@ -1,11 +1,11 @@
 //! Phase 2 Gate Test: Proves ZERO heap allocations inside `DspPipeline::process()`
 //! across all Bluetooth sample rates (8, 16, 32, 48 kHz), parameter sweeps, residual monitor,
-//! noise gate, 5-band mic EQ, and both Tier 1 (RNNoise) and Tier 2 (GTCRN STFT) paths.
+//! noise gate, 5-band mic EQ, and both Tier 1 (RNNoise) and Tier 2 (GTCRN STFT unit-test mode).
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use dsp_core::{DspParams, DspPipeline, EnhancerTier};
+use dsp_core::{DspParams, DspPipeline, EngineTier};
 
 struct CountingAllocator;
 
@@ -36,8 +36,9 @@ unsafe impl GlobalAlloc for CountingAllocator {
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
 
-fn assert_zero_alloc_in_process(in_rate: u32, out_rate: u32, tier: EnhancerTier) {
-    let mut dsp = DspPipeline::with_config(in_rate, out_rate, tier);
+fn assert_zero_alloc_in_process(mut dsp: DspPipeline, label: &str) {
+    let in_rate = dsp.input_sample_rate();
+    let out_rate = dsp.output_sample_rate();
     let mut params = DspParams::default();
     params.eq_enabled = true;
     params.eq_bands[1].gain_db = 3.0;
@@ -70,20 +71,26 @@ fn assert_zero_alloc_in_process(in_rate: u32, out_rate: u32, tier: EnhancerTier)
     let reallocs = REALLOC_COUNT.load(Ordering::SeqCst);
     assert_eq!(
         allocs, 0,
-        "Expected 0 heap allocations in process() for {in_rate}->{out_rate} Hz ({tier:?}), got {allocs}"
+        "Expected 0 heap allocations in process() for {in_rate}->{out_rate} Hz ({label}), got {allocs}"
     );
     assert_eq!(
         reallocs, 0,
-        "Expected 0 heap reallocations in process() for {in_rate}->{out_rate} Hz ({tier:?}), got {reallocs}"
+        "Expected 0 heap reallocations in process() for {in_rate}->{out_rate} Hz ({label}), got {reallocs}"
     );
 }
 
 #[test]
 fn zero_heap_allocations_across_all_bt_rates_and_tiers() {
     for &rate in &[48_000_u32, 32_000, 16_000, 8_000] {
-        assert_zero_alloc_in_process(rate, 48_000, EnhancerTier::Rnnoise);
+        assert_zero_alloc_in_process(
+            DspPipeline::with_config(rate, 48_000, EngineTier::Rnnoise),
+            "Rnnoise",
+        );
     }
     for &rate in &[48_000_u32, 32_000, 16_000, 8_000] {
-        assert_zero_alloc_in_process(rate, 48_000, EnhancerTier::Gtcrn);
+        assert_zero_alloc_in_process(
+            DspPipeline::with_gtcrn_stft_identity_for_test(rate, 48_000),
+            "GtcrnStftIdentityTest",
+        );
     }
 }

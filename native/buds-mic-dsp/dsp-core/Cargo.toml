@@ -8,6 +8,7 @@ description = "Zero-allocation shared microphone DSP core for Galaxy Buds Studio
 [features]
 default = ["onnx-gtcrn"]
 onnx-gtcrn = ["dep:ort"]
+dfn3 = []
 
 [dependencies]
 nnnoiseless = { version = "0.5.2", default-features = false }

@@ -32,9 +32,9 @@ Planned Phase 3 crates to be documented with exact versions upon addition:
 - `wasapi` (`wasapi-rs`, MIT) — Windows WASAPI shared-mode audio
 
 ## Neural Model Weights
-*No model weights bundled yet.*
-- GTCRN (MIT) — planned Phase 2
-- DeepFilterNet3_ll — optional user-fetched runtime download with explicit license prompt (never committed to git)
+*No model weights are bundled in Git (except RNNoise weights compiled inside `nnnoiseless` BSD-3-Clause).*
+- GTCRN (MIT) — optional external `.onnx` weights loaded at runtime via `buds_dsp_load_gtcrn_model`; falls back to Tier 1 RNNoise when absent (never committed to git)
+- DeepFilterNet3_ll — optional user-fetched runtime download (`feature = "dfn3"`, `buds_dsp_load_dfn3_model`) with explicit license prompt (never committed to git)
 
 ## Android Native & Shizuku Libraries (`android-shizuku-audio`)
 *Phase 1 skeleton — no Shizuku AAR dependencies linked yet.*

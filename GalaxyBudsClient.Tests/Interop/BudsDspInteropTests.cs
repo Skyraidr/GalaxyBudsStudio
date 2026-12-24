@@ -60,15 +60,45 @@ public class BudsDspInteropTests
     }
 
     [Test]
-    public void LibraryImport_GtcrnTier_Handles16kTo48kAndMissingModelGracefully()
+    public void LibraryImport_ReconfigureAndProcessI16_HandlesHotSwapAndFallbacks()
     {
         using var session = new BudsDspSession(16_000, 48_000, BudsDspTier.Gtcrn);
         session.LatencySamples.Should().BeGreaterThan(0u);
-        session.LoadGtcrnModel("does_not_exist_gtcrn.onnx").Should().Be(BudsDspStatus.ModelLoadFailed);
+
+        // Missing GTCRN model falls back cleanly to Tier 1 RNNoise with explicit non-fatal status
+        session.LoadGtcrnModel("does_not_exist_gtcrn.onnx").Should().Be(BudsDspStatus.FallbackToRnnoise);
+        session.Tier.Should().Be(BudsDspTier.Rnnoise);
+
+        // Tier 3 DFN3 external model hook also falls back cleanly to Tier 1 RNNoise
+        session.LoadDfn3Model("does_not_exist_dfn3_ll.tar.gz").Should().Be(BudsDspStatus.FallbackToRnnoise);
+        session.Tier.Should().Be(BudsDspTier.Rnnoise);
+
+        // Reconfigure across BT HFP 16 kHz -> LE Audio 32 kHz -> 48 kHz
+        session.Reconfigure(32_000, BudsDspTier.Rnnoise).Should().Be(BudsDspStatus.Ok);
+        session.InputSampleRateHz.Should().Be(32_000u);
+
+        session.Reconfigure(16_000, BudsDspTier.Gtcrn).Should().Be(BudsDspStatus.FallbackToRnnoise);
+        session.InputSampleRateHz.Should().Be(16_000u);
+        session.Tier.Should().Be(BudsDspTier.Rnnoise);
+
+        session.Reconfigure(48_000, BudsDspTier.Rnnoise).Should().Be(BudsDspStatus.Ok);
+        session.LatencySamples.Should().Be(480u);
+
+        // Verify zero-alloc i16 PCM processing round-trip
+        var inputI16 = new short[480 * 4];
+        for (var i = 0; i < inputI16.Length; i++)
+        {
+            inputI16[i] = (short)(MathF.Sin(2.0f * MathF.PI * 520.0f * i / 48_000.0f) * 10_000.0f);
+        }
+        var outputI16 = new short[inputI16.Length];
+        session.ProcessOfflineI16(inputI16, outputI16, out var writtenI16).Should().Be(BudsDspStatus.Ok);
+        writtenI16.Should().Be(inputI16.Length);
 
         session.TryGetTelemetry(out var telemetry).Should().Be(BudsDspStatus.Ok);
-        telemetry.InputSampleRateHz.Should().Be(16_000u);
+        telemetry.InputSampleRateHz.Should().Be(48_000u);
         telemetry.OutputSampleRateHz.Should().Be(48_000u);
+        telemetry.ActiveTier.Should().Be((uint)BudsDspTier.Rnnoise);
         telemetry.GtcrnModelLoaded.Should().Be(0);
+        telemetry.InputPeakDbfs.Should().BeGreaterThan(-20.0f);
     }
 }

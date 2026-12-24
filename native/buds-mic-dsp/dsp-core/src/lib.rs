@@ -7,9 +7,13 @@
 //! 3. Tiered Neural Speech Enhancer:
 //!    - Tier 1 (`Rnnoise`): Pure-Rust `nnnoiseless` (48 kHz, 10 ms hop, built-in VAD)
 //!    - Tier 2 (`Gtcrn`): Streaming GTCRN ONNX via `ort` (16 kHz, 32 ms window / 16 ms hop)
-//!    - Tier 3 (`DeepFilterNet3Ll`): Optional desktop slot (graceful fallback until loaded)
-//! 4. Exact 0–100% Suppression Strength Slider Math + Sample-Exact Phase-Aligned Wet/Dry Mix
-//!    + Monitor Residual Mode (`r[n] = x[n - D_total] - y_final[n]`)
+//!    - Tier 3 (`DeepFilterNet3Ll`): Optional desktop slot (`feature = "dfn3"`, external weights)
+//! 4. Exact 0–100% Suppression Strength Slider Math (never double-applying `g_min`):
+//!    - STFT mask tiers (`Gtcrn`): per-bin spectral gain clamping (`G_clamped`), `0.6` temporal decay,
+//!      and progressive post-filter (`beta(s)`) applied once in `SpectralGainShaper`.
+//!    - Time-domain tier (`Rnnoise` / `nnnoiseless`): sample-exact phase-aligned wet/dry mix
+//!      `y_final[n] = (1 - g_min[n]) * y_enh[n] + g_min[n] * x[n - D_total]` applied once.
+//!    - Monitor Residual Mode: `r[n] = x[n - D_total] - y_final[n]`
 //! 5. Polyphase Resampler Out -> Hysteresis RMS/VAD Noise Gate -> 5-Band Parametric Mic EQ
 //!    -> Makeup Gain & `-1 dBFS` Safety Limiter (instant attack, 100 ms release)
 //! 6. 30 Hz Telemetry Snapshot (pre/post 32-band FFT, VAD-gated NR-dB, 1.5 s peak-hold dBFS)
@@ -17,6 +21,7 @@
 #![forbid(unsafe_code)]
 
 pub mod biquad;
+pub mod dfn3;
 pub mod dynamics;
 pub mod gtcrn;
 pub mod resampler;
@@ -27,8 +32,9 @@ pub mod telemetry;
 use std::path::Path;
 
 use biquad::{Biquad, EqBandParams, FiveBandMicEq};
+use dfn3::Dfn3Enhancer;
 use dynamics::{HysteresisNoiseGate, NoiseGateParams, SafetyLimiter};
-use gtcrn::{GtcrnEnhancer, GtcrnLoadError, GTCRN_HOP_SIZE, GTCRN_SAMPLE_RATE};
+use gtcrn::{GtcrnEnhancer, GTCRN_HOP_SIZE, GTCRN_SAMPLE_RATE};
 use resampler::PolyphaseResampler;
 use rnnoise::RnnoiseEnhancer;
 use slider::{post_filter_beta, ComfortNoiseFloor, DelayLine, GainFloorSmoother};
@@ -37,10 +43,10 @@ use telemetry::TelemetryAnalyzer;
 pub use biquad::EqBandKind;
 pub use telemetry::{DspTelemetry, SPECTRUM_BINS};
 
-/// Neural speech enhancement tier.
+/// Neural speech enhancement engine tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
-pub enum EnhancerTier {
+pub enum EngineTier {
     /// Tier 1 (Default — Low Latency): Pure-Rust RNNoise (`nnnoiseless`, 48 kHz, 10 ms hop).
     Rnnoise = 0,
     /// Tier 2 (HFP 16 kHz & Mobile Quality): Streaming GTCRN ONNX (16 kHz, 16 ms hop).
@@ -49,7 +55,10 @@ pub enum EnhancerTier {
     DeepFilterNet3Ll = 2,
 }
 
-impl EnhancerTier {
+/// Backwards-compatible alias for `EngineTier`.
+pub type EnhancerTier = EngineTier;
+
+impl EngineTier {
     pub fn from_u32(v: u32) -> Self {
         match v {
             1 => Self::Gtcrn,
@@ -64,6 +73,17 @@ impl EnhancerTier {
             Self::Rnnoise | Self::DeepFilterNet3Ll => RnnoiseEnhancer::SAMPLE_RATE,
         }
     }
+}
+
+/// Non-fatal pipeline configuration / model-load status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum PipelineStatus {
+    /// Requested tier and model are active.
+    Ok = 0,
+    /// Requested external neural model (GTCRN / DeepFilterNet3_ll) or dynamic runtime was
+    /// unavailable; pipeline cleanly fell back to Tier 1 RNNoise so noise cancellation stays active.
+    FallbackToRnnoise = 1,
 }
 
 /// Real-time parameter snapshot updated atomically from the control plane.
@@ -120,7 +140,10 @@ pub struct DspPipeline {
     input_sample_rate: u32,
     internal_sample_rate: u32,
     output_sample_rate: u32,
-    tier: EnhancerTier,
+    requested_tier: EngineTier,
+    active_tier: EngineTier,
+    last_status: PipelineStatus,
+    last_load_error: Option<String>,
     hop_size: usize,
     algo_delay_enh_samples: usize,
 
@@ -130,6 +153,7 @@ pub struct DspPipeline {
     resampler_out: PolyphaseResampler,
     dry_resampler_out: PolyphaseResampler,
     enhancer: ActiveEnhancer,
+    dfn3_stub: Dfn3Enhancer,
     dry_delay: DelayLine,
     g_min_smoother: GainFloorSmoother,
     comfort_noise: ComfortNoiseFloor,
@@ -152,49 +176,122 @@ pub struct DspPipeline {
     post_out_scratch: Vec<f32>,
     dry_out_scratch: Vec<f32>,
     last_vad: f32,
-    /// Frame-level temporal gain smoothing state for RNNoise path (`0.6` decay).
-    rnnoise_env_gain: f32,
 }
 
 impl DspPipeline {
     /// Creates a new pipeline using default Tier 1 (RNNoise) at `sample_rate_hz` -> `48_000` Hz.
     pub fn new(sample_rate_hz: u32) -> Self {
-        Self::with_config(sample_rate_hz, 48_000, EnhancerTier::Rnnoise)
+        Self::with_config(sample_rate_hz, 48_000, EngineTier::Rnnoise)
     }
 
     /// Creates a pipeline for any `(input_sample_rate, output_sample_rate, tier)` combination.
-    /// All memory allocations occur exclusively here.
+    ///
+    /// If `tier` requires external weights not yet loaded (`Gtcrn` or `DeepFilterNet3Ll`), the
+    /// pipeline activates Tier 1 RNNoise immediately (never silent 0% NC STFT identity) and sets
+    /// `last_status() == PipelineStatus::FallbackToRnnoise` until weights are loaded.
+    /// All memory allocations occur exclusively here or in off-thread `reconfigure` / `load_*`.
     pub fn with_config(
         input_sample_rate: u32,
         output_sample_rate: u32,
-        tier: EnhancerTier,
+        tier: EngineTier,
     ) -> Self {
-        let internal_sample_rate = tier.internal_sample_rate();
-        let (enhancer, hop_size, algo_delay_enh_samples) = match tier {
-            EnhancerTier::Gtcrn => (
-                ActiveEnhancer::Gtcrn(GtcrnEnhancer::new()),
+        Self::with_config_status(input_sample_rate, output_sample_rate, tier).0
+    }
+
+    /// Same as `with_config`, also returning the explicit `PipelineStatus`.
+    pub fn with_config_status(
+        input_sample_rate: u32,
+        output_sample_rate: u32,
+        tier: EngineTier,
+    ) -> (Self, PipelineStatus) {
+        let (active_tier, status) = match tier {
+            EngineTier::Rnnoise => (EngineTier::Rnnoise, PipelineStatus::Ok),
+            // External neural tiers require loaded weights + runtime before activation;
+            // fall back cleanly to Tier 1 RNNoise so noise cancellation is never silently 0%.
+            EngineTier::Gtcrn | EngineTier::DeepFilterNet3Ll => {
+                (EngineTier::Rnnoise, PipelineStatus::FallbackToRnnoise)
+            }
+        };
+
+        let pipeline = Self::build_internal(
+            input_sample_rate,
+            output_sample_rate,
+            tier,
+            active_tier,
+            status,
+            ActiveEnhancer::Rnnoise(RnnoiseEnhancer::new()),
+            DspParams::default(),
+            Dfn3Enhancer::new(),
+        );
+        (pipeline, status)
+    }
+
+    /// Unit-test-only constructor mounting `GtcrnEnhancer` in STFT identity passthrough mode
+    /// (`16 kHz`, 512-pt / 256-hop) to verify exact STFT/iSTFT delay, zero allocations, and
+    /// zero comb-filtering without bundling ONNX weights. Never used in production paths.
+    pub fn with_gtcrn_stft_identity_for_test(
+        input_sample_rate: u32,
+        output_sample_rate: u32,
+    ) -> Self {
+        Self::build_internal(
+            input_sample_rate,
+            output_sample_rate,
+            EngineTier::Gtcrn,
+            EngineTier::Gtcrn,
+            PipelineStatus::Ok,
+            ActiveEnhancer::Gtcrn(GtcrnEnhancer::new_for_stft_identity_test()),
+            DspParams::default(),
+            Dfn3Enhancer::new(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_internal(
+        input_sample_rate: u32,
+        output_sample_rate: u32,
+        requested_tier: EngineTier,
+        active_tier: EngineTier,
+        last_status: PipelineStatus,
+        enhancer: ActiveEnhancer,
+        params: DspParams,
+        dfn3_stub: Dfn3Enhancer,
+    ) -> Self {
+        let (internal_sample_rate, hop_size, algo_delay_enh_samples, gtcrn_loaded) = match &enhancer
+        {
+            ActiveEnhancer::Gtcrn(g) => (
+                GTCRN_SAMPLE_RATE,
                 GTCRN_HOP_SIZE,
                 GtcrnEnhancer::ALGO_DELAY_SAMPLES,
+                g.is_model_loaded(),
             ),
-            EnhancerTier::Rnnoise | EnhancerTier::DeepFilterNet3Ll => (
-                ActiveEnhancer::Rnnoise(RnnoiseEnhancer::new()),
+            ActiveEnhancer::Rnnoise(_) => (
+                RnnoiseEnhancer::SAMPLE_RATE,
                 RnnoiseEnhancer::FRAME_SIZE,
                 RnnoiseEnhancer::ALGO_DELAY_SAMPLES,
+                false,
             ),
         };
 
-        let params = DspParams::default();
         let hpf = Biquad::butterworth_hpf(input_sample_rate as f32, 120.0);
         let resampler_in = PolyphaseResampler::new(input_sample_rate, internal_sample_rate);
         let resampler_out = PolyphaseResampler::new(internal_sample_rate, output_sample_rate);
         let dry_resampler_out = PolyphaseResampler::new(internal_sample_rate, output_sample_rate);
         let dry_delay = DelayLine::new(algo_delay_enh_samples);
-        let g_min_smoother =
-            GainFloorSmoother::new(internal_sample_rate as f32, params.suppression_strength);
+        let g_min_smoother = GainFloorSmoother::new(
+            internal_sample_rate as f32,
+            if params.bypass {
+                0.0
+            } else {
+                params.suppression_strength
+            },
+        );
         let comfort_noise = ComfortNoiseFloor::new();
-        let gate = HysteresisNoiseGate::new(output_sample_rate as f32);
-        let mic_eq = FiveBandMicEq::new(output_sample_rate as f32);
-        let limiter = SafetyLimiter::new(output_sample_rate as f32);
+        let mut gate = HysteresisNoiseGate::new(output_sample_rate as f32);
+        gate.set_params(params.gate);
+        let mut mic_eq = FiveBandMicEq::new(output_sample_rate as f32);
+        mic_eq.update(params.eq_enabled, &params.eq_bands);
+        let mut limiter = SafetyLimiter::new(output_sample_rate as f32);
+        limiter.set_makeup_gain_db(params.makeup_gain_db);
         let mut telemetry = TelemetryAnalyzer::new(output_sample_rate);
 
         let total_latency_out = Self::compute_total_latency_out(
@@ -208,8 +305,8 @@ impl DspPipeline {
             input_sample_rate,
             output_sample_rate,
             total_latency_out as u32,
-            tier as u32,
-            false,
+            active_tier as u32,
+            gtcrn_loaded,
         );
 
         let max_post_out = resampler_out.max_output_len(MAX_HOP) + 16;
@@ -218,7 +315,10 @@ impl DspPipeline {
             input_sample_rate,
             internal_sample_rate,
             output_sample_rate,
-            tier,
+            requested_tier,
+            active_tier,
+            last_status,
+            last_load_error: None,
             hop_size,
             algo_delay_enh_samples,
             params,
@@ -227,6 +327,7 @@ impl DspPipeline {
             resampler_out,
             dry_resampler_out,
             enhancer,
+            dfn3_stub,
             dry_delay,
             g_min_smoother,
             comfort_noise,
@@ -247,7 +348,6 @@ impl DspPipeline {
             post_out_scratch: vec![0.0; max_post_out],
             dry_out_scratch: vec![0.0; max_post_out],
             last_vad: 0.0,
-            rnnoise_env_gain: 1.0,
         }
     }
 
@@ -265,6 +365,86 @@ impl DspPipeline {
         scaled as usize + resamp_out.delay_out_samples()
     }
 
+    /// Reconfigures the pipeline for a new capture sample rate and engine tier (called off-callback
+    /// during Bluetooth HFP 16 kHz <-> LE Audio 32/48 kHz hot-swap or user tier switches).
+    ///
+    /// Clears all STFT, resampler, biquad, and delay-line overlap states cleanly without leaking
+    /// old buffers, preserving current `DspParams` (and any already-loaded GTCRN ONNX session when
+    /// remaining on `EngineTier::Gtcrn`).
+    pub fn reconfigure(
+        &mut self,
+        sample_rate_hz: u32,
+        engine_tier: EngineTier,
+    ) -> PipelineStatus {
+        self.reconfigure_io(sample_rate_hz, self.output_sample_rate, engine_tier)
+    }
+
+    /// Reconfigures both input/output sample rates and engine tier, clearing all overlap state.
+    pub fn reconfigure_io(
+        &mut self,
+        input_sample_rate: u32,
+        output_sample_rate: u32,
+        engine_tier: EngineTier,
+    ) -> PipelineStatus {
+        let preserved_params = self.params;
+        let preserved_dfn3 = core::mem::take(&mut self.dfn3_stub);
+
+        // Reuse an already-loaded GTCRN session if staying on Gtcrn; otherwise drop cleanly via RAII.
+        let prev_enhancer = core::mem::replace(
+            &mut self.enhancer,
+            ActiveEnhancer::Rnnoise(RnnoiseEnhancer::new()),
+        );
+
+        let (active_tier, status, next_enhancer) = match engine_tier {
+            EngineTier::Rnnoise => {
+                let rnn = match prev_enhancer {
+                    ActiveEnhancer::Rnnoise(mut r) => {
+                        r.reset();
+                        r
+                    }
+                    ActiveEnhancer::Gtcrn(_) => RnnoiseEnhancer::new(),
+                };
+                (
+                    EngineTier::Rnnoise,
+                    PipelineStatus::Ok,
+                    ActiveEnhancer::Rnnoise(rnn),
+                )
+            }
+            EngineTier::Gtcrn => match prev_enhancer {
+                ActiveEnhancer::Gtcrn(mut g) if g.is_model_loaded() => {
+                    g.reset();
+                    (
+                        EngineTier::Gtcrn,
+                        PipelineStatus::Ok,
+                        ActiveEnhancer::Gtcrn(g),
+                    )
+                }
+                _ => (
+                    EngineTier::Rnnoise,
+                    PipelineStatus::FallbackToRnnoise,
+                    ActiveEnhancer::Rnnoise(RnnoiseEnhancer::new()),
+                ),
+            },
+            EngineTier::DeepFilterNet3Ll => (
+                EngineTier::Rnnoise,
+                PipelineStatus::FallbackToRnnoise,
+                ActiveEnhancer::Rnnoise(RnnoiseEnhancer::new()),
+            ),
+        };
+
+        *self = Self::build_internal(
+            input_sample_rate,
+            output_sample_rate,
+            engine_tier,
+            active_tier,
+            status,
+            next_enhancer,
+            preserved_params,
+            preserved_dfn3,
+        );
+        status
+    }
+
     #[inline]
     pub fn input_sample_rate(&self) -> u32 {
         self.input_sample_rate
@@ -280,9 +460,29 @@ impl DspPipeline {
         self.output_sample_rate
     }
 
+    /// Returns the currently executing neural engine tier (may be `Rnnoise` if a requested
+    /// external model tier fell back).
     #[inline]
-    pub fn tier(&self) -> EnhancerTier {
-        self.tier
+    pub fn tier(&self) -> EngineTier {
+        self.active_tier
+    }
+
+    /// Returns the user-requested engine tier before any missing-model fallback.
+    #[inline]
+    pub fn requested_tier(&self) -> EngineTier {
+        self.requested_tier
+    }
+
+    /// Returns the latest non-fatal pipeline configuration / model-load status.
+    #[inline]
+    pub fn last_status(&self) -> PipelineStatus {
+        self.last_status
+    }
+
+    /// Returns the diagnostic message from the most recent failed external model load, if any.
+    #[inline]
+    pub fn last_load_error(&self) -> Option<&str> {
+        self.last_load_error.as_deref()
     }
 
     #[inline]
@@ -315,24 +515,68 @@ impl DspPipeline {
         self.algo_delay_enh_samples
     }
 
-    /// Loads a GTCRN ONNX model file when running on `EnhancerTier::Gtcrn` (off audio thread).
-    pub fn load_gtcrn_model<P: AsRef<Path>>(&mut self, path: P) -> Result<(), GtcrnLoadError> {
-        match &mut self.enhancer {
-            ActiveEnhancer::Gtcrn(g) => {
-                let res = g.load_model_from_file(path);
-                let loaded = g.is_model_loaded();
-                self.telemetry.set_metadata(
+    /// Loads an external GTCRN `.onnx` model file off the real-time audio thread.
+    ///
+    /// - On success: activates Tier 2 GTCRN (16 kHz, 16 ms hop), clears overlap state, and returns
+    ///   `PipelineStatus::Ok`.
+    /// - On failure (missing `.onnx` weights, unavailable dynamic `onnxruntime`, or invalid graph):
+    ///   records `last_load_error()`, falls back cleanly to Tier 1 RNNoise so noise suppression
+    ///   remains active, and returns explicit non-fatal `PipelineStatus::FallbackToRnnoise`.
+    pub fn load_gtcrn_model<P: AsRef<Path>>(&mut self, path: P) -> PipelineStatus {
+        let mut candidate = GtcrnEnhancer::new();
+        match candidate.load_model_from_file(path) {
+            Ok(()) => {
+                let preserved_params = self.params;
+                let preserved_dfn3 = core::mem::take(&mut self.dfn3_stub);
+                *self = Self::build_internal(
                     self.input_sample_rate,
                     self.output_sample_rate,
-                    self.latency_samples() as u32,
-                    self.tier as u32,
-                    loaded,
+                    EngineTier::Gtcrn,
+                    EngineTier::Gtcrn,
+                    PipelineStatus::Ok,
+                    ActiveEnhancer::Gtcrn(candidate),
+                    preserved_params,
+                    preserved_dfn3,
                 );
-                res
+                PipelineStatus::Ok
             }
-            ActiveEnhancer::Rnnoise(_) => Err(GtcrnLoadError {
-                message: "Cannot load GTCRN model while pipeline tier is not Gtcrn.".into(),
-            }),
+            Err(err) => {
+                let msg = err.message;
+                let _ = self.reconfigure_io(
+                    self.input_sample_rate,
+                    self.output_sample_rate,
+                    EngineTier::Rnnoise,
+                );
+                self.requested_tier = EngineTier::Gtcrn;
+                self.last_status = PipelineStatus::FallbackToRnnoise;
+                self.last_load_error = Some(msg);
+                PipelineStatus::FallbackToRnnoise
+            }
+        }
+    }
+
+    /// External model-path loader hook for Tier 3 (`EngineTier::DeepFilterNet3Ll`, gated by
+    /// `feature = "dfn3"`). Never bundles weights; falls back cleanly to Tier 1 RNNoise with
+    /// `PipelineStatus::FallbackToRnnoise` when `dfn3` or external weights are unavailable.
+    pub fn load_dfn3_model<P: AsRef<Path>>(&mut self, path: P) -> PipelineStatus {
+        match self.dfn3_stub.load_model_from_file(path) {
+            Ok(()) => {
+                self.requested_tier = EngineTier::DeepFilterNet3Ll;
+                self.last_load_error = None;
+                PipelineStatus::Ok
+            }
+            Err(err) => {
+                let msg = err.message;
+                let _ = self.reconfigure_io(
+                    self.input_sample_rate,
+                    self.output_sample_rate,
+                    EngineTier::Rnnoise,
+                );
+                self.requested_tier = EngineTier::DeepFilterNet3Ll;
+                self.last_status = PipelineStatus::FallbackToRnnoise;
+                self.last_load_error = Some(msg);
+                PipelineStatus::FallbackToRnnoise
+            }
         }
     }
 
@@ -341,8 +585,11 @@ impl DspPipeline {
         params.suppression_strength = params.suppression_strength.clamp(0.0, 1.0);
         params.makeup_gain_db = params.makeup_gain_db.clamp(-12.0, 24.0);
         self.params = params;
-        self.g_min_smoother
-            .set_strength(if params.bypass { 0.0 } else { params.suppression_strength });
+        self.g_min_smoother.set_strength(if params.bypass {
+            0.0
+        } else {
+            params.suppression_strength
+        });
         self.gate.set_params(params.gate);
         self.mic_eq.update(params.eq_enabled, &params.eq_bands);
         self.limiter.set_makeup_gain_db(params.makeup_gain_db);
@@ -380,6 +627,7 @@ impl DspPipeline {
             ActiveEnhancer::Rnnoise(r) => r.reset(),
             ActiveEnhancer::Gtcrn(g) => g.reset(),
         }
+        self.dfn3_stub.reset();
         self.dry_delay.reset();
         self.g_min_smoother
             .snap_to_strength(if self.params.bypass {
@@ -394,7 +642,6 @@ impl DspPipeline {
         self.telemetry.reset();
         self.enh_in_len = 0;
         self.last_vad = 0.0;
-        self.rnnoise_env_gain = 1.0;
     }
 
     /// Processes `input` samples (at `input_sample_rate`) and writes processed samples
@@ -470,59 +717,68 @@ impl DspPipeline {
         let dry_rms = (dry_sq_sum / hop as f32).sqrt();
 
         // Run Tier 1 (RNNoise) or Tier 2 (GTCRN) on pre-allocated buffers.
-        let (vad, is_rnnoise) = match &mut self.enhancer {
+        //
+        // CRITICAL: Never double-apply `g_min`:
+        // - Live GTCRN (STFT mask tier): applies `g_min`, `0.6` temporal decay, and `beta(s)`
+        //   strictly once inside `SpectralGainShaper` -> `apply_time_domain_wet_dry = false`.
+        // - RNNoise (`nnnoiseless`, time-domain output) and GTCRN STFT-identity test mode:
+        //   `SpectralGainShaper` does NOT run -> applies `g_min` strictly once via exact
+        //   phase-aligned time-domain wet/dry mix (`apply_time_domain_wet_dry = true`).
+        let (vad, is_rnnoise, apply_time_domain_wet_dry) = match &mut self.enhancer {
             ActiveEnhancer::Rnnoise(rnn) => {
-                self.rnnoise_in.copy_from_slice(&self.enh_in_fifo[..RnnoiseEnhancer::FRAME_SIZE]);
+                self.rnnoise_in
+                    .copy_from_slice(&self.enh_in_fifo[..RnnoiseEnhancer::FRAME_SIZE]);
                 let vad = rnn.process_frame(&self.rnnoise_in, &mut self.rnnoise_out);
-                (vad, true)
+                (vad, true, true)
             }
             ActiveEnhancer::Gtcrn(gtcrn) => {
-                self.gtcrn_in.copy_from_slice(&self.enh_in_fifo[..GTCRN_HOP_SIZE]);
+                self.gtcrn_in
+                    .copy_from_slice(&self.enh_in_fifo[..GTCRN_HOP_SIZE]);
                 let g_min_now = self.g_min_smoother.current();
-                let vad = gtcrn.process_hop(&self.gtcrn_in, &mut self.gtcrn_out, g_min_now, beta);
-                (vad, false)
+                let is_test_identity = gtcrn.is_test_identity_mode() && !gtcrn.is_model_loaded();
+                let vad = match gtcrn.process_hop(
+                    &self.gtcrn_in,
+                    &mut self.gtcrn_out,
+                    g_min_now,
+                    beta,
+                ) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        // Defensive guard: never reachable in production because `DspPipeline`
+                        // falls back to RNNoise whenever no GTCRN model is loaded.
+                        self.gtcrn_out
+                            .copy_from_slice(&self.dry_enh_scratch[..GTCRN_HOP_SIZE]);
+                        0.0
+                    }
+                };
+                (vad, false, is_test_identity)
             }
         };
         self.last_vad = vad;
         self.comfort_noise.update_noise_estimate(dry_rms, vad);
 
-        // Compute RNNoise frame-level temporal gain floor (`0.6` decay) & progressive post-filter.
-        let mut rnn_post_scale = 1.0_f32;
-        if is_rnnoise && !self.params.bypass {
-            let mut enh_sq_sum = 0.0_f32;
-            for i in 0..hop {
-                let s = self.rnnoise_out[i];
-                enh_sq_sum += s * s;
-            }
-            let enh_rms = (enh_sq_sum / hop as f32).sqrt();
-            let g_raw = if dry_rms > 1e-7 {
-                (enh_rms / dry_rms).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            let g_floor = self.g_min_smoother.current();
-            let g_clamped = g_raw.max(g_floor);
-            let g_smooth = g_clamped.max(0.6 * self.rnnoise_env_gain);
-            self.rnnoise_env_gain = g_smooth;
-
-            // Progressive post-filter engagement for s >= 0.6 on low-VAD noise frames.
-            if beta > 0.0 && vad < 0.35 && g_raw < 0.5 {
-                rnn_post_scale = (1.0 - beta * 10.0 * (1.0 - vad)).clamp(0.75, 1.0);
-            }
-        }
-
-        // Exact sample-aligned wet/dry mix & optional Monitor Residual Mode.
+        // Exact sample-aligned wet/dry mix (RNNoise) or direct shaped STFT output (GTCRN)
+        // + optional Monitor Residual Mode (`r[n] = x[n - D_total] - y_final[n]`).
         let monitor_residual = self.params.monitor_residual;
+        let bypass = self.params.bypass;
         for i in 0..hop {
             let g_min = self.g_min_smoother.next_sample();
             let x_dry = self.dry_enh_scratch[i];
             let y_enh = if is_rnnoise {
-                self.rnnoise_out[i] * rnn_post_scale
+                self.rnnoise_out[i]
             } else {
                 self.gtcrn_out[i]
             };
 
-            let mut y_final = (1.0 - g_min) * y_enh + g_min * x_dry;
+            let mut y_final = if bypass {
+                x_dry
+            } else if apply_time_domain_wet_dry {
+                (1.0 - g_min) * y_enh + g_min * x_dry
+            } else {
+                // Live GTCRN already enforced `g_min` per STFT bin in `SpectralGainShaper`.
+                y_enh
+            };
+
             if !monitor_residual && effective_strength > 1e-4 {
                 y_final += self.comfort_noise.next_sample(effective_strength);
             }

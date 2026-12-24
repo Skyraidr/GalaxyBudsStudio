@@ -3,7 +3,7 @@ name = "dsp-ffi"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "C ABI and Android JNI bridge for Galaxy Buds Studio native DSP (Phase 1 stub)."
+description = "Panic-safe C ABI ([LibraryImport]) and Android JNI bridge for Galaxy Buds Studio native DSP."
 
 [lib]
 name = "buds_mic_dsp"
@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = []
 android-jni = []
+dfn3 = ["dsp-core/dfn3"]
 
 [dependencies]
 dsp-core = { path = "../dsp-core" }

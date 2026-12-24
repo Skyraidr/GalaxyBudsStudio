@@ -1,29 +1,45 @@
 //! Panic-safe C ABI (`[LibraryImport]`) and Android JNI entrypoint crate for `buds_mic_dsp`.
 //!
-//! Architecture invariant (`PLAN.md` §2):
+//! Architecture invariants (`PLAN.md` §2):
 //! - PCM audio MUST NOT cross the C# FFI boundary during live streaming (Rust owns WASAPI
 //!   threads in Phase 3; Android Shizuku `UserService` loads `libbuds_mic_dsp.so` via JNI in Phase 4).
 //! - C# only manages lifecycle handles, pushes blittable parameter structs, and polls 30 Hz telemetry.
+//! - `buds_dsp_set_params` and `buds_dsp_get_telemetry` use lock-free triple buffers so calling them
+//!   from the UI thread can NEVER block a real-time audio thread running `process()`.
 //! - Every `extern "C"` entrypoint is wrapped in `std::panic::catch_unwind` and checks null pointers.
 
+mod triple_buf;
+
+use core::cell::UnsafeCell;
 use core::mem::size_of;
 use core::panic::AssertUnwindSafe;
 use core::slice;
+use core::sync::atomic::{AtomicU32, Ordering};
 use std::panic::catch_unwind;
 
 use dsp_core::biquad::EqBandParams;
 use dsp_core::dynamics::NoiseGateParams;
-use dsp_core::{DspParams, DspPipeline, DspTelemetry, EnhancerTier, SPECTRUM_BINS};
+use dsp_core::{DspParams, DspPipeline, DspTelemetry, EngineTier, PipelineStatus, SPECTRUM_BINS};
+use triple_buf::{RtToUiTripleBuffer, UiToRtTripleBuffer};
 
 /// Monotonic ABI version verified by `.NET 11 [LibraryImport]` callers at startup.
 pub const BUDS_DSP_ABI_VERSION: u32 = 1;
 
+/// Non-fatal status codes (`>= 0`).
 pub const BUDS_DSP_OK: i32 = 0;
+/// Requested external neural tier (GTCRN / DeepFilterNet3_ll) or dynamic runtime was unavailable;
+/// pipeline cleanly fell back to Tier 1 RNNoise so noise suppression remains active.
+pub const BUDS_DSP_FALLBACK_RNNOISE: i32 = 1;
+
+/// Fatal error status codes (`< 0`).
 pub const BUDS_DSP_ERR_NULL_PTR: i32 = -1;
 pub const BUDS_DSP_ERR_ABI_MISMATCH: i32 = -2;
 pub const BUDS_DSP_ERR_INVALID_ARG: i32 = -3;
 pub const BUDS_DSP_ERR_MODEL_LOAD: i32 = -4;
 pub const BUDS_DSP_ERR_PANIC: i32 = -99;
+
+const I16_CHUNK_IN: usize = 512;
+const I16_CHUNK_OUT_CAP: usize = I16_CHUNK_IN * 6 + 64;
 
 /// C-compatible mirror of one parametric mic EQ band (`16 bytes`).
 #[repr(C)]
@@ -155,9 +171,53 @@ impl From<DspTelemetry> for BudsDspTelemetryC {
     }
 }
 
-/// Opaque native handle owned by `.NET` `SafeHandle` or JNI callers.
+/// Opaque native handle owned by `.NET` `SafeHandle` or Android Shizuku JNI callers.
+///
+/// Concurrency contract:
+/// - `buds_dsp_set_params`, `buds_dsp_get_telemetry`, and `buds_dsp_get_latency_samples` are
+///   safe to call concurrently from the UI thread while the single audio thread runs
+///   `buds_dsp_process_i16` / `buds_dsp_process_offline_f32` (wait-free triple-buffer handoff).
+/// - `buds_dsp_reconfigure`, `buds_dsp_reset`, `buds_dsp_load_gtcrn_model`, `buds_dsp_load_dfn3_model`,
+///   and `buds_dsp_destroy` are lifecycle operations invoked off the active audio callback.
 pub struct BudsDspHandle {
-    pipeline: DspPipeline,
+    pipeline: UnsafeCell<DspPipeline>,
+    i16_in_scratch: UnsafeCell<[f32; I16_CHUNK_IN]>,
+    i16_out_scratch: UnsafeCell<[f32; I16_CHUNK_OUT_CAP]>,
+    params_buf: UiToRtTripleBuffer<DspParams>,
+    telemetry_buf: RtToUiTripleBuffer<DspTelemetry>,
+    latency_samples: AtomicU32,
+}
+
+// SAFETY: UI threads only ever touch `params_buf`, `telemetry_buf`, and `latency_samples`, all of
+// which are internally synchronized (`Sync`). `pipeline` and `i16_*_scratch` are accessed solely
+// by the single audio/lifecycle thread per the FFI contract.
+unsafe impl Sync for BudsDspHandle {}
+unsafe impl Send for BudsDspHandle {}
+
+impl BudsDspHandle {
+    #[inline]
+    fn status_to_ffi(status: PipelineStatus) -> i32 {
+        match status {
+            PipelineStatus::Ok => BUDS_DSP_OK,
+            PipelineStatus::FallbackToRnnoise => BUDS_DSP_FALLBACK_RNNOISE,
+        }
+    }
+
+    #[inline]
+    unsafe fn drain_pending_params_rt(&self, pipeline: &mut DspPipeline) {
+        if let Some(new_params) = unsafe { self.params_buf.try_read_rt() } {
+            pipeline.set_params(new_params);
+        }
+    }
+
+    #[inline]
+    unsafe fn publish_state_rt(&self, pipeline: &DspPipeline) {
+        self.latency_samples
+            .store(pipeline.latency_samples() as u32, Ordering::Release);
+        unsafe {
+            self.telemetry_buf.write_rt(pipeline.telemetry());
+        }
+    }
 }
 
 fn is_supported_rate(sr: u32) -> bool {
@@ -184,9 +244,19 @@ pub extern "C" fn buds_dsp_create(
         let pipeline = DspPipeline::with_config(
             input_sample_rate_hz,
             output_sample_rate_hz,
-            EnhancerTier::from_u32(tier),
+            EngineTier::from_u32(tier),
         );
-        Box::into_raw(Box::new(BudsDspHandle { pipeline }))
+        let init_params = pipeline.params();
+        let init_tel = pipeline.telemetry();
+        let init_lat = pipeline.latency_samples() as u32;
+        Box::into_raw(Box::new(BudsDspHandle {
+            pipeline: UnsafeCell::new(pipeline),
+            i16_in_scratch: UnsafeCell::new([0.0; I16_CHUNK_IN]),
+            i16_out_scratch: UnsafeCell::new([0.0; I16_CHUNK_OUT_CAP]),
+            params_buf: UiToRtTripleBuffer::new(init_params),
+            telemetry_buf: RtToUiTripleBuffer::new(init_tel),
+            latency_samples: AtomicU32::new(init_lat),
+        }))
     });
     result.unwrap_or(core::ptr::null_mut())
 }
@@ -203,29 +273,56 @@ pub unsafe extern "C" fn buds_dsp_destroy(handle: *mut BudsDspHandle) {
     }));
 }
 
-/// Pushes a blittable parameter struct into the pipeline (zero heap allocations).
+/// Reconfigures capture sample rate and engine tier (off-callback on BT HFP <-> LE Audio hot-swap).
+/// Clears all STFT/resampler/delay overlap state without leaking.
+/// Returns `BUDS_DSP_OK` (`0`) or `BUDS_DSP_FALLBACK_RNNOISE` (`1`) if external weights are absent.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buds_dsp_reconfigure(
+    handle: *mut BudsDspHandle,
+    input_sample_rate_hz: u32,
+    engine_tier: u32,
+) -> i32 {
+    if handle.is_null() {
+        return BUDS_DSP_ERR_NULL_PTR;
+    }
+    if !is_supported_rate(input_sample_rate_hz) {
+        return BUDS_DSP_ERR_INVALID_ARG;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: Non-null handle; lifecycle call invoked off-stream.
+        let h = unsafe { &*handle };
+        let pipeline = unsafe { &mut *h.pipeline.get() };
+        unsafe { h.drain_pending_params_rt(pipeline) };
+        let status = pipeline.reconfigure(input_sample_rate_hz, EngineTier::from_u32(engine_tier));
+        unsafe { h.publish_state_rt(pipeline) };
+        BudsDspHandle::status_to_ffi(status)
+    }))
+    .unwrap_or(BUDS_DSP_ERR_PANIC)
+}
+
+/// Pushes a blittable parameter struct via lock-free triple buffer (never blocks the audio thread).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buds_dsp_set_params(
-    handle: *mut BudsDspHandle,
+    handle: *const BudsDspHandle,
     params: *const BudsDspParamsC,
 ) -> i32 {
     if handle.is_null() || params.is_null() {
         return BUDS_DSP_ERR_NULL_PTR;
     }
     catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: Both pointers verified non-null; caller guarantees valid lifetime for call duration.
-        let h = unsafe { &mut *handle };
+        // SAFETY: Both pointers verified non-null; `params_buf` is lock-free relative to audio RT.
+        let h = unsafe { &*handle };
         let p = unsafe { *params };
         if p.abi_version != BUDS_DSP_ABI_VERSION {
             return BUDS_DSP_ERR_ABI_MISMATCH;
         }
-        h.pipeline.set_params(p.into());
+        h.params_buf.write_ui(p.into());
         BUDS_DSP_OK
     }))
     .unwrap_or(BUDS_DSP_ERR_PANIC)
 }
 
-/// Polls the latest 30 Hz telemetry snapshot into caller-allocated `out_telemetry`.
+/// Polls the latest 30 Hz telemetry snapshot via lock-free triple buffer (never blocks audio thread).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buds_dsp_get_telemetry(
     handle: *const BudsDspHandle,
@@ -235,9 +332,9 @@ pub unsafe extern "C" fn buds_dsp_get_telemetry(
         return BUDS_DSP_ERR_NULL_PTR;
     }
     catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: Both pointers verified non-null.
+        // SAFETY: Both pointers verified non-null; `telemetry_buf` is lock-free relative to audio RT.
         let h = unsafe { &*handle };
-        let snap: BudsDspTelemetryC = h.pipeline.telemetry().into();
+        let snap: BudsDspTelemetryC = h.telemetry_buf.read_ui().into();
         unsafe {
             *out_telemetry = snap;
         }
@@ -246,36 +343,41 @@ pub unsafe extern "C" fn buds_dsp_get_telemetry(
     .unwrap_or(BUDS_DSP_ERR_PANIC)
 }
 
-/// Returns the exact integer end-to-end latency in output samples, or 0 if handle is null.
+/// Returns the exact integer end-to-end latency in output samples (lock-free atomic load).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buds_dsp_get_latency_samples(handle: *const BudsDspHandle) -> u32 {
     if handle.is_null() {
         return 0;
     }
     catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: Non-null handle.
+        // SAFETY: Non-null handle; single atomic load.
         let h = unsafe { &*handle };
-        h.pipeline.latency_samples() as u32
+        h.latency_samples.load(Ordering::Acquire)
     }))
     .unwrap_or(0)
 }
 
-/// Resets filter, resampler, STFT overlap, and delay-line state.
+/// Resets filter, resampler, STFT overlap, and delay-line state (off-callback).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buds_dsp_reset(handle: *mut BudsDspHandle) -> i32 {
     if handle.is_null() {
         return BUDS_DSP_ERR_NULL_PTR;
     }
     catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: Non-null handle.
-        let h = unsafe { &mut *handle };
-        h.pipeline.reset();
+        // SAFETY: Non-null handle; off-stream lifecycle call.
+        let h = unsafe { &*handle };
+        let pipeline = unsafe { &mut *h.pipeline.get() };
+        unsafe { h.drain_pending_params_rt(pipeline) };
+        pipeline.reset();
+        unsafe { h.publish_state_rt(pipeline) };
         BUDS_DSP_OK
     }))
     .unwrap_or(BUDS_DSP_ERR_PANIC)
 }
 
-/// Loads a GTCRN ONNX model file from a UTF-8 path (call off real-time audio threads).
+/// Loads an external GTCRN `.onnx` model file from a UTF-8 path (call off real-time audio threads).
+/// Returns `BUDS_DSP_OK` (`0`) on success, or explicit non-fatal `BUDS_DSP_FALLBACK_RNNOISE` (`1`)
+/// after falling back cleanly to Tier 1 RNNoise if the weights or dynamic `onnxruntime` are missing.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buds_dsp_load_gtcrn_model(
     handle: *mut BudsDspHandle,
@@ -294,16 +396,104 @@ pub unsafe extern "C" fn buds_dsp_load_gtcrn_model(
         let Ok(path_str) = core::str::from_utf8(bytes) else {
             return BUDS_DSP_ERR_INVALID_ARG;
         };
-        let h = unsafe { &mut *handle };
-        match h.pipeline.load_gtcrn_model(path_str) {
-            Ok(()) => BUDS_DSP_OK,
-            Err(_) => BUDS_DSP_ERR_MODEL_LOAD,
-        }
+        let h = unsafe { &*handle };
+        let pipeline = unsafe { &mut *h.pipeline.get() };
+        unsafe { h.drain_pending_params_rt(pipeline) };
+        let status = pipeline.load_gtcrn_model(path_str);
+        unsafe { h.publish_state_rt(pipeline) };
+        BudsDspHandle::status_to_ffi(status)
     }))
     .unwrap_or(BUDS_DSP_ERR_PANIC)
 }
 
-/// Offline-only processing entrypoint for automated FFI verification tests and Tier-0 file export.
+/// External model-path loader hook for Tier 3 (`EngineTier::DeepFilterNet3Ll`, gated by `dfn3`).
+/// Never bundles weights; returns `BUDS_DSP_FALLBACK_RNNOISE` (`1`) when unavailable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buds_dsp_load_dfn3_model(
+    handle: *mut BudsDspHandle,
+    path_utf8: *const u8,
+    path_len: usize,
+) -> i32 {
+    if handle.is_null() || path_utf8.is_null() {
+        return BUDS_DSP_ERR_NULL_PTR;
+    }
+    if path_len == 0 || path_len > 4096 {
+        return BUDS_DSP_ERR_INVALID_ARG;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: Non-null pointer and bounded length validated above.
+        let bytes = unsafe { slice::from_raw_parts(path_utf8, path_len) };
+        let Ok(path_str) = core::str::from_utf8(bytes) else {
+            return BUDS_DSP_ERR_INVALID_ARG;
+        };
+        let h = unsafe { &*handle };
+        let pipeline = unsafe { &mut *h.pipeline.get() };
+        unsafe { h.drain_pending_params_rt(pipeline) };
+        let status = pipeline.load_dfn3_model(path_str);
+        unsafe { h.publish_state_rt(pipeline) };
+        BudsDspHandle::status_to_ffi(status)
+    }))
+    .unwrap_or(BUDS_DSP_ERR_PANIC)
+}
+
+/// Zero-allocation `i16` PCM processing entrypoint (Android `ENCODING_PCM_16BIT` Shizuku
+/// `UserService` JNI path and offline FFI verification).
+/// Pulls pending UI params and publishes telemetry wait-free via triple buffers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buds_dsp_process_i16(
+    handle: *mut BudsDspHandle,
+    input: *const i16,
+    input_len: usize,
+    output: *mut i16,
+    output_cap: usize,
+    out_written: *mut usize,
+) -> i32 {
+    if handle.is_null() || input.is_null() || output.is_null() || out_written.is_null() {
+        return BUDS_DSP_ERR_NULL_PTR;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: Non-null pointers; called exclusively by the single audio/processing thread.
+        let h = unsafe { &*handle };
+        let pipeline = unsafe { &mut *h.pipeline.get() };
+        let in_scratch = unsafe { &mut *h.i16_in_scratch.get() };
+        let out_scratch = unsafe { &mut *h.i16_out_scratch.get() };
+
+        unsafe { h.drain_pending_params_rt(pipeline) };
+
+        let in_slice = unsafe { slice::from_raw_parts(input, input_len) };
+        let out_slice = unsafe { slice::from_raw_parts_mut(output, output_cap) };
+
+        const INV_I16: f32 = 1.0 / 32768.0;
+        let mut total_written = 0usize;
+        let mut offset = 0usize;
+
+        while offset < in_slice.len() {
+            let chunk = (in_slice.len() - offset).min(I16_CHUNK_IN);
+            for i in 0..chunk {
+                in_scratch[i] = (in_slice[offset + i] as f32) * INV_I16;
+            }
+            offset += chunk;
+
+            let produced = pipeline.process(&in_scratch[..chunk], out_scratch);
+            let remaining = out_slice.len().saturating_sub(total_written);
+            let to_copy = produced.min(remaining);
+            for i in 0..to_copy {
+                let clamped = out_scratch[i].clamp(-1.0, 1.0);
+                out_slice[total_written + i] = (clamped * 32767.0).round() as i16;
+            }
+            total_written += to_copy;
+        }
+
+        unsafe {
+            *out_written = total_written;
+            h.publish_state_rt(pipeline);
+        }
+        BUDS_DSP_OK
+    }))
+    .unwrap_or(BUDS_DSP_ERR_PANIC)
+}
+
+/// Offline-only `f32` processing entrypoint for automated FFI verification tests and Tier-0 file export.
 /// Live Windows/Android streaming MUST keep PCM inside native audio threads (never across C# FFI).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buds_dsp_process_offline_f32(
@@ -318,56 +508,228 @@ pub unsafe extern "C" fn buds_dsp_process_offline_f32(
         return BUDS_DSP_ERR_NULL_PTR;
     }
     catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: Non-null pointers; caller provides valid buffer capacities.
-        let h = unsafe { &mut *handle };
+        // SAFETY: Non-null pointers; called exclusively by the single audio/processing thread.
+        let h = unsafe { &*handle };
+        let pipeline = unsafe { &mut *h.pipeline.get() };
+        unsafe { h.drain_pending_params_rt(pipeline) };
+
         let in_slice = unsafe { slice::from_raw_parts(input, input_len) };
         let out_slice = unsafe { slice::from_raw_parts_mut(output, output_cap) };
-        let written = h.pipeline.process(in_slice, out_slice);
+        let written = pipeline.process(in_slice, out_slice);
+
         unsafe {
             *out_written = written;
+            h.publish_state_rt(pipeline);
         }
         BUDS_DSP_OK
     }))
     .unwrap_or(BUDS_DSP_ERR_PANIC)
 }
 
+/// Android JNI feature marker verified by `cargo check -p dsp-ffi --features android-jni`.
+/// Full JNI `Java_*` bindings for the Shizuku `UserService` (`ENCODING_PCM_16BIT`) are wired in
+/// Phase 4 on top of `buds_dsp_process_i16`, `buds_dsp_reconfigure`, and the lock-free triple buffers.
+#[cfg(feature = "android-jni")]
+pub mod android_jni {
+    use super::BUDS_DSP_ABI_VERSION;
+
+    /// Returns the ABI version exposed to Android Shizuku `UserService` JNI callers.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn buds_dsp_android_jni_abi_version() -> u32 {
+        BUDS_DSP_ABI_VERSION
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use std::thread;
+
+    fn default_params_c(strength: f32) -> BudsDspParamsC {
+        let band = BudsDspEqBandC {
+            freq_hz: 1000.0,
+            q: 1.0,
+            gain_db: 0.0,
+            enabled: 0,
+            _pad: [0; 3],
+        };
+        BudsDspParamsC {
+            abi_version: BUDS_DSP_ABI_VERSION,
+            bypass: 0,
+            monitor_residual: 0,
+            hpf_enabled: 1,
+            eq_enabled: 0,
+            suppression_strength: strength,
+            makeup_gain_db: 0.0,
+            gate: BudsDspGateParamsC {
+                enabled: 0,
+                _pad: [0; 3],
+                open_threshold_db: -42.0,
+                close_threshold_db: -48.0,
+                hold_ms: 80.0,
+                release_ms: 120.0,
+                floor_db: -40.0,
+            },
+            eq_bands: [band; 5],
+            tier: 0,
+        }
+    }
+
+    fn zero_telemetry_c() -> BudsDspTelemetryC {
+        BudsDspTelemetryC {
+            abi_version: 0,
+            input_sample_rate_hz: 0,
+            output_sample_rate_hz: 0,
+            latency_samples: 0,
+            active_tier: 0,
+            gtcrn_model_loaded: 0,
+            _pad: [0; 3],
+            input_peak_dbfs: 0.0,
+            output_peak_dbfs: 0.0,
+            noise_reduction_db: 0.0,
+            vad_probability: 0.0,
+            pre_fft_db: [0.0; SPECTRUM_BINS],
+            post_fft_db: [0.0; SPECTRUM_BINS],
+        }
+    }
 
     #[test]
-    fn ffi_lifecycle_and_null_guards_behave_safely() {
+    fn ffi_lifecycle_reconfigure_i16_and_fallbacks_behave_safely() {
         assert_eq!(buds_dsp_abi_version(), 1);
         unsafe {
-            assert_eq!(buds_dsp_set_params(core::ptr::null_mut(), core::ptr::null()), BUDS_DSP_ERR_NULL_PTR);
+            assert_eq!(
+                buds_dsp_set_params(core::ptr::null(), core::ptr::null()),
+                BUDS_DSP_ERR_NULL_PTR
+            );
             assert_eq!(buds_dsp_get_latency_samples(core::ptr::null()), 0);
+            assert_eq!(
+                buds_dsp_reconfigure(core::ptr::null_mut(), 48_000, 0),
+                BUDS_DSP_ERR_NULL_PTR
+            );
             buds_dsp_destroy(core::ptr::null_mut());
 
             let h = buds_dsp_create(48_000, 48_000, 0);
             assert!(!h.is_null());
-            let lat = buds_dsp_get_latency_samples(h);
-            assert_eq!(lat, 480);
+            assert_eq!(buds_dsp_get_latency_samples(h), 480);
 
-            let mut tel = BudsDspTelemetryC {
-                abi_version: 0,
-                input_sample_rate_hz: 0,
-                output_sample_rate_hz: 0,
-                latency_samples: 0,
-                active_tier: 0,
-                gtcrn_model_loaded: 0,
-                _pad: [0; 3],
-                input_peak_dbfs: 0.0,
-                output_peak_dbfs: 0.0,
-                noise_reduction_db: 0.0,
-                vad_probability: 0.0,
-                pre_fft_db: [0.0; SPECTRUM_BINS],
-                post_fft_db: [0.0; SPECTRUM_BINS],
-            };
+            // Reconfigure 48 kHz -> 16 kHz RNNoise (HFP hot-swap)
+            assert_eq!(buds_dsp_reconfigure(h, 16_000, 0), BUDS_DSP_OK);
+            let mut tel = zero_telemetry_c();
             assert_eq!(buds_dsp_get_telemetry(h, &mut tel), BUDS_DSP_OK);
-            assert_eq!(tel.abi_version, BUDS_DSP_ABI_VERSION);
-            assert_eq!(tel.latency_samples, 480);
+            assert_eq!(tel.input_sample_rate_hz, 16_000);
+            assert_eq!(tel.active_tier, EngineTier::Rnnoise as u32);
+            assert_eq!(buds_dsp_get_latency_samples(h), tel.latency_samples);
+
+            // Requesting GTCRN without loaded weights returns explicit non-fatal fallback to RNNoise
+            assert_eq!(
+                buds_dsp_reconfigure(h, 16_000, EngineTier::Gtcrn as u32),
+                BUDS_DSP_FALLBACK_RNNOISE
+            );
+            assert_eq!(buds_dsp_get_telemetry(h, &mut tel), BUDS_DSP_OK);
+            assert_eq!(tel.active_tier, EngineTier::Rnnoise as u32);
+
+            // Missing GTCRN model file returns explicit non-fatal fallback to RNNoise
+            let missing = b"missing_gtcrn_model.onnx";
+            assert_eq!(
+                buds_dsp_load_gtcrn_model(h, missing.as_ptr(), missing.len()),
+                BUDS_DSP_FALLBACK_RNNOISE
+            );
+
+            // Tier 3 DFN3 loader hook returns explicit non-fatal fallback to RNNoise
+            let missing_dfn3 = b"missing_dfn3_ll.tar.gz";
+            assert_eq!(
+                buds_dsp_load_dfn3_model(h, missing_dfn3.as_ptr(), missing_dfn3.len()),
+                BUDS_DSP_FALLBACK_RNNOISE
+            );
+
+            // Process i16 PCM round-trip at 48 kHz
+            assert_eq!(buds_dsp_reconfigure(h, 48_000, 0), BUDS_DSP_OK);
+            let in_i16: Vec<i16> = (0..480 * 4)
+                .map(|i| {
+                    let s = 0.35 * (2.0 * core::f32::consts::PI * 440.0 * i as f32 / 48_000.0).sin();
+                    (s * 32767.0) as i16
+                })
+                .collect();
+            let mut out_i16 = vec![0i16; in_i16.len()];
+            let mut written = 0usize;
+            assert_eq!(
+                buds_dsp_process_i16(
+                    h,
+                    in_i16.as_ptr(),
+                    in_i16.len(),
+                    out_i16.as_mut_ptr(),
+                    out_i16.len(),
+                    &mut written,
+                ),
+                BUDS_DSP_OK
+            );
+            assert_eq!(written, in_i16.len());
+            assert_eq!(buds_dsp_get_telemetry(h, &mut tel), BUDS_DSP_OK);
+            assert!(tel.input_peak_dbfs > -20.0);
 
             buds_dsp_destroy(h);
         }
+    }
+
+    #[test]
+    fn lock_free_ui_params_and_telemetry_never_block_audio_thread() {
+        let h = buds_dsp_create(48_000, 48_000, 0);
+        assert!(!h.is_null());
+        let handle_addr = h as usize;
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let stop_ui_w = Arc::clone(&stop);
+        let ui_writer = thread::spawn(move || {
+            let ptr = handle_addr as *const BudsDspHandle;
+            let mut i = 0u32;
+            while !stop_ui_w.load(Ordering::Relaxed) {
+                let p = default_params_c((i % 101) as f32 / 100.0);
+                let rc = unsafe { buds_dsp_set_params(ptr, &p) };
+                assert_eq!(rc, BUDS_DSP_OK);
+                i = i.wrapping_add(1);
+            }
+        });
+
+        let stop_ui_r = Arc::clone(&stop);
+        let ui_reader = thread::spawn(move || {
+            let ptr = handle_addr as *const BudsDspHandle;
+            let mut tel = zero_telemetry_c();
+            while !stop_ui_r.load(Ordering::Relaxed) {
+                let rc = unsafe { buds_dsp_get_telemetry(ptr, &mut tel) };
+                assert_eq!(rc, BUDS_DSP_OK);
+                assert_eq!(tel.abi_version, BUDS_DSP_ABI_VERSION);
+                assert_eq!(tel.output_sample_rate_hz, 48_000);
+                let lat = unsafe { buds_dsp_get_latency_samples(ptr) };
+                assert_eq!(lat, 480);
+            }
+        });
+
+        // Audio thread runs 60 consecutive 10 ms i16 frames concurrently with UI reads/writes.
+        let in_i16: Vec<i16> = (0..480)
+            .map(|i| ((2.0 * core::f32::consts::PI * 600.0 * i as f32 / 48_000.0).sin() * 8000.0) as i16)
+            .collect();
+        let mut out_i16 = vec![0i16; 480];
+        for _ in 0..60 {
+            let mut written = 0usize;
+            let rc = unsafe {
+                buds_dsp_process_i16(
+                    h,
+                    in_i16.as_ptr(),
+                    in_i16.len(),
+                    out_i16.as_mut_ptr(),
+                    out_i16.len(),
+                    &mut written,
+                )
+            };
+            assert_eq!(rc, BUDS_DSP_OK);
+            assert_eq!(written, 480);
+        }
+
+        stop.store(true, Ordering::Relaxed);
+        ui_writer.join().unwrap();
+        ui_reader.join().unwrap();
+        unsafe { buds_dsp_destroy(h) };
     }
 }

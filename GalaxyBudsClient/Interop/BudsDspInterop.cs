@@ -16,6 +16,7 @@ public enum BudsDspTier : uint
 public enum BudsDspStatus : int
 {
     Ok = 0,
+    FallbackToRnnoise = 1,
     NullPointer = -1,
     AbiMismatch = -2,
     InvalidArgument = -3,
@@ -228,8 +229,27 @@ internal static partial class BudsDspNative
     [LibraryImport(LibraryName, EntryPoint = "buds_dsp_reset")]
     internal static partial int Reset(IntPtr handle);
 
+    [LibraryImport(LibraryName, EntryPoint = "buds_dsp_reconfigure")]
+    internal static partial int Reconfigure(IntPtr handle, uint inputSampleRateHz, uint engineTier);
+
     [LibraryImport(LibraryName, EntryPoint = "buds_dsp_load_gtcrn_model")]
     internal static unsafe partial int LoadGtcrnModel(IntPtr handle, byte* pathUtf8, nuint pathLen);
+
+    [LibraryImport(LibraryName, EntryPoint = "buds_dsp_load_dfn3_model")]
+    internal static unsafe partial int LoadDfn3Model(IntPtr handle, byte* pathUtf8, nuint pathLen);
+
+    /// <summary>
+    /// Zero-allocation i16 PCM entrypoint (Android ENCODING_PCM_16BIT JNI parity & offline tests).
+    /// Live streaming keeps PCM strictly inside native threads.
+    /// </summary>
+    [LibraryImport(LibraryName, EntryPoint = "buds_dsp_process_i16")]
+    internal static unsafe partial int ProcessI16(
+        IntPtr handle,
+        short* input,
+        nuint inputLen,
+        short* output,
+        nuint outputCap,
+        out nuint outWritten);
 
     /// <summary>
     /// Offline-only test/export entrypoint. Live audio streaming keeps PCM strictly inside native threads.
