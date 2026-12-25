@@ -136,7 +136,7 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
     public ObservableCollection<MicStudioAudioEndpoint> MonitorEndpoints { get; } = [];
     public ObservableCollection<AppProfileRule> AppProfileRules { get; }
 
-    public MicTierOption[] TierOptions { get; } =
+    public ObservableCollection<MicTierOption> TierOptions { get; } =
     [
         new(0, "Tier 1 — RNNoise (Default, < 22 ms Low Latency)", "Pure-Rust nnnoiseless (48 kHz, 10 ms hop, embedded BSD-3 weights)."),
         new(1, "Tier 2 — GTCRN (16 kHz HFP & Mobile Quality)", "Streaming ONNX model (external MIT weights). Falls back to RNNoise if weights/runtime are absent."),
@@ -201,7 +201,11 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
             var exact = renders.FirstOrDefault(e => string.Equals(e.Id, savedId, StringComparison.Ordinal));
             if (exact != null) return exact;
         }
-        return renders.FirstOrDefault(e => e.IsVirtualCable)
+        return renders.FirstOrDefault(e => e.IsVirtualCable && e.Channels <= 2 &&
+                                           !e.FriendlyName.Contains("16ch", StringComparison.OrdinalIgnoreCase))
+               ?? renders.FirstOrDefault(e => e.IsVirtualCable &&
+                                              !e.FriendlyName.Contains("16ch", StringComparison.OrdinalIgnoreCase))
+               ?? renders.FirstOrDefault(e => e.IsVirtualCable)
                ?? renders.FirstOrDefault(e => e.IsDefault)
                ?? renders.FirstOrDefault();
     }
@@ -244,18 +248,36 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
     public void RefreshEndpoints()
     {
         var scan = _audioHost.EnumerateEndpoints();
+        var savedCapture = SelectedCaptureEndpoint?.Id ?? _settings.CaptureDeviceId;
+        var savedRender = SelectedRenderEndpoint?.Id ?? _settings.RenderDeviceId;
+        var savedMonitor = SelectedMonitorEndpoint?.Id ?? _settings.MonitorDeviceId;
 
-        CaptureEndpoints.Clear();
-        foreach (var ep in scan.CaptureEndpoints)
-            CaptureEndpoints.Add(ep);
+        var prevSync = _syncingFromSettings;
+        _syncingFromSettings = true;
+        try
+        {
+            SelectedCaptureEndpoint = null;
+            CaptureEndpoints.Clear();
+            foreach (var ep in scan.CaptureEndpoints)
+                CaptureEndpoints.Add(ep);
 
-        RenderEndpoints.Clear();
-        foreach (var ep in scan.RenderEndpoints)
-            RenderEndpoints.Add(ep);
+            SelectedRenderEndpoint = null;
+            RenderEndpoints.Clear();
+            foreach (var ep in scan.RenderEndpoints)
+                RenderEndpoints.Add(ep);
 
-        SelectedCaptureEndpoint = PickRecommendedCapture(scan.CaptureEndpoints, _settings.CaptureDeviceId);
-        SelectedRenderEndpoint = PickRecommendedRender(scan.RenderEndpoints, _settings.RenderDeviceId);
-        RebuildMonitorEndpoints();
+            SelectedCaptureEndpoint = PickRecommendedCapture(scan.CaptureEndpoints, savedCapture);
+            SelectedRenderEndpoint = PickRecommendedRender(scan.RenderEndpoints, savedRender);
+            RebuildMonitorEndpointsCore(savedMonitor);
+        }
+        finally
+        {
+            _syncingFromSettings = prevSync;
+        }
+
+        _settings.CaptureDeviceId = SelectedCaptureEndpoint?.Id;
+        _settings.RenderDeviceId = SelectedRenderEndpoint?.Id;
+        _settings.MonitorDeviceId = SelectedMonitorEndpoint?.Id;
 
         HasVirtualCableDetected = scan.RenderEndpoints.Any(e => e.IsVirtualCable);
         IsDefaultRenderHijackedByVirtualCable = scan.DefaultRenderIsVirtualCable;
@@ -268,9 +290,25 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
     /// </summary>
     private void RebuildMonitorEndpoints()
     {
-        var activeRenderId = SelectedRenderEndpoint?.Id;
         var preferredMonitorId = SelectedMonitorEndpoint?.Id ?? _settings.MonitorDeviceId;
+        var prevSync = _syncingFromSettings;
+        _syncingFromSettings = true;
+        try
+        {
+            RebuildMonitorEndpointsCore(preferredMonitorId);
+        }
+        finally
+        {
+            _syncingFromSettings = prevSync;
+        }
+        _settings.MonitorDeviceId = SelectedMonitorEndpoint?.Id;
+    }
 
+    private void RebuildMonitorEndpointsCore(string? preferredMonitorId)
+    {
+        var activeRenderId = SelectedRenderEndpoint?.Id;
+
+        SelectedMonitorEndpoint = null;
         MonitorEndpoints.Clear();
         foreach (var ep in RenderEndpoints)
         {
@@ -443,6 +481,7 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
             MicStudioStrengthPercent = strengthPercent,
             MicStudioTier = 0
         });
+        _profileCoordinator.ReevaluateNow();
     }
 
     public void AddCustomRule()
@@ -478,7 +517,10 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
     public void RemoveRule(AppProfileRule? rule)
     {
         if (rule != null)
+        {
             _rules.Remove(rule);
+            _profileCoordinator.ReevaluateNow();
+        }
     }
 
     // -------------------------------------------------------------------------

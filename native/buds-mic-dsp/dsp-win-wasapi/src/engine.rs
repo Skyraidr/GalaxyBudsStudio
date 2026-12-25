@@ -43,8 +43,8 @@ use crate::state_machine::{
     classify_bt_profile, classify_galaxy_buds, is_device_invalidated_hresult,
     nearest_supported_dsp_rate, BtProfileKind, EngineState, HotSwapController,
     RenderUnderrunSmoother, WasapiStatus, HOTSWAP_DEBOUNCE_MS, RENDER_SAMPLE_RATE_HZ,
-    RINGBUF_HIGH_WATERMARK_SAMPLES_48K, RINGBUF_TARGET_JITTER_SAMPLES_48K,
-    UNDERRUN_FADEOUT_SAMPLES_48K,
+    RINGBUF_HIGH_WATERMARK_SAMPLES_48K, RINGBUF_PREBUFFER_SAMPLES_48K,
+    RINGBUF_TARGET_JITTER_SAMPLES_48K, UNDERRUN_FADEOUT_SAMPLES_48K,
 };
 use crate::triple_buf::{RtToUiTripleBuffer, UiToRtTripleBuffer};
 
@@ -113,6 +113,7 @@ struct SharedState {
     sysfx_warning_active: AtomicBool,
     hotswap_count: AtomicU32,
     underrun_count: AtomicU32,
+    capture_primed: AtomicBool,
     capture_active: AtomicBool,
     render_active: AtomicBool,
     monitor_active: AtomicBool,
@@ -149,6 +150,7 @@ impl SharedState {
             sysfx_warning_active: AtomicBool::new(false),
             hotswap_count: AtomicU32::new(0),
             underrun_count: AtomicU32::new(0),
+            capture_primed: AtomicBool::new(false),
             capture_active: AtomicBool::new(false),
             render_active: AtomicBool::new(false),
             monitor_active: AtomicBool::new(false),
@@ -290,6 +292,7 @@ impl WasapiEngine {
             .store(false, Ordering::Release);
         self.shared.hotswap_count.store(0, Ordering::Release);
         self.shared.underrun_count.store(0, Ordering::Release);
+        self.shared.capture_primed.store(false, Ordering::Release);
         self.shared
             .engine_state
             .store(EngineState::Running as u32, Ordering::Release);
@@ -350,6 +353,7 @@ impl WasapiEngine {
         if let Some(h) = self.monitor_thread.take() {
             let _ = h.join();
         }
+        self.shared.capture_primed.store(false, Ordering::Release);
         self.shared.capture_active.store(false, Ordering::Release);
         self.shared.render_active.store(false, Ordering::Release);
         self.shared.monitor_active.store(false, Ordering::Release);
@@ -377,7 +381,10 @@ fn run_render_loop<C: Consumer<Item = f32> + Observer>(
     let _ = wasapi::initialize_mta();
     let _mmcss = MmcssGuard::enter_pro_audio();
 
-    let mut smoother = RenderUnderrunSmoother::new(UNDERRUN_FADEOUT_SAMPLES_48K);
+    let mut smoother = RenderUnderrunSmoother::with_prebuffer(
+        UNDERRUN_FADEOUT_SAMPLES_48K,
+        RINGBUF_PREBUFFER_SAMPLES_48K,
+    );
     let mut mono_buf = vec![0.0_f32; MAX_RENDER_FRAMES];
     let mut raw_out_buf = vec![0u8; MAX_RENDER_FRAMES * 8 * 4];
 
@@ -489,7 +496,12 @@ fn run_render_loop<C: Consumer<Item = f32> + Observer>(
                 RINGBUF_TARGET_JITTER_SAMPLES_48K,
             );
 
-            let new_underrun = smoother.drain_or_fadeout(&mut consumer, &mut mono_buf[..avail]);
+            let new_underrun = if shared.capture_primed.load(Ordering::Acquire) {
+                smoother.drain_or_fadeout(&mut consumer, &mut mono_buf[..avail])
+            } else {
+                mono_buf[..avail].fill(0.0);
+                false
+            };
             if new_underrun && !is_monitor {
                 shared
                     .underrun_count
@@ -575,6 +587,7 @@ fn run_capture_dsp_loop<P1, P2>(
     let mut last_status;
     let mut hotswap = HotSwapController::new(48_000);
     let mut first_open = true;
+    let mut total_primed_samples: usize = 0;
 
     // Pre-allocated capture & DSP scratch buffers (ZERO heap allocations inside RT loop).
     let mut raw_cap_buf = vec![0u8; MAX_CAPTURE_RAW_BYTES];
@@ -809,7 +822,13 @@ fn run_capture_dsp_loop<P1, P2>(
                         .apply_in_place(&mut dsp_out_buf[..produced]);
 
                     // Keep primary ringbuf latency bounded (~80 ms max backlog).
-                    let _ = primary_prod.push_slice(&dsp_out_buf[..produced]);
+                    let pushed = primary_prod.push_slice(&dsp_out_buf[..produced]);
+                    if !shared.capture_primed.load(Ordering::Relaxed) {
+                        total_primed_samples = total_primed_samples.saturating_add(pushed);
+                        if total_primed_samples >= RINGBUF_PREBUFFER_SAMPLES_48K {
+                            shared.capture_primed.store(true, Ordering::Release);
+                        }
+                    }
 
                     // Best-effort non-blocking push to optional local monitor sink.
                     if let Some(mon) = monitor_prod.as_mut() {

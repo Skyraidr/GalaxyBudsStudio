@@ -18,11 +18,14 @@ pub const UNDERRUN_FADEOUT_SAMPLES_48K: usize = 240;
 pub const HOTSWAP_FADEIN_SAMPLES_48K: usize = 480;
 /// Canonical virtual-mic render sample rate (48 kHz).
 pub const RENDER_SAMPLE_RATE_HZ: u32 = 48_000;
-/// Bounded render ringbuf target jitter watermark (~25 ms at 48 kHz = 1200 samples).
-pub const RINGBUF_TARGET_JITTER_SAMPLES_48K: usize = 1_200;
-/// High-water drift clamp (~30 ms at 48 kHz = 1440 samples); excess samples are trimmed cleanly
+/// Render jitter pre-buffer cushion (~30 ms at 48 kHz = 1440 samples) to absorb bursty
+/// Windows Bluetooth HFP/LE Audio packet delivery before render begins draining.
+pub const RINGBUF_PREBUFFER_SAMPLES_48K: usize = 1_440;
+/// Bounded render ringbuf target jitter watermark (~35 ms at 48 kHz = 1680 samples).
+pub const RINGBUF_TARGET_JITTER_SAMPLES_48K: usize = 1_680;
+/// High-water drift clamp (~60 ms at 48 kHz = 2880 samples); excess samples are trimmed cleanly
 /// so BT-to-VB-Cable crystal clock drift can never grow end-to-end voice latency unboundedly.
-pub const RINGBUF_HIGH_WATERMARK_SAMPLES_48K: usize = 1_440;
+pub const RINGBUF_HIGH_WATERMARK_SAMPLES_48K: usize = 2_880;
 
 /// Lifecycle state for the decoupled capture/render WASAPI engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,6 +262,9 @@ impl FadeInEnvelope {
 #[derive(Debug, Clone, Copy)]
 pub struct RenderUnderrunSmoother {
     fadeout_len: usize,
+    prebuffer_samples: usize,
+    priming: bool,
+    has_streamed: bool,
     fadeout_remaining: usize,
     fadeout_start_sample: f32,
     last_sample: f32,
@@ -269,8 +275,15 @@ pub struct RenderUnderrunSmoother {
 
 impl RenderUnderrunSmoother {
     pub const fn new(fadeout_len: usize) -> Self {
+        Self::with_prebuffer(fadeout_len, 0)
+    }
+
+    pub const fn with_prebuffer(fadeout_len: usize, prebuffer_samples: usize) -> Self {
         Self {
             fadeout_len,
+            prebuffer_samples,
+            priming: prebuffer_samples > 0,
+            has_streamed: false,
             fadeout_remaining: 0,
             fadeout_start_sample: 0.0,
             last_sample: 0.0,
@@ -318,19 +331,36 @@ impl RenderUnderrunSmoother {
 
     /// Fills `out_mono` from `consumer` without blocking or allocating.
     /// Returns `true` if a new underrun burst began during this call.
-    pub fn drain_or_fadeout<C: Consumer<Item = f32>>(
+    pub fn drain_or_fadeout<C: Consumer<Item = f32> + ringbuf::traits::Observer>(
         &mut self,
         consumer: &mut C,
         out_mono: &mut [f32],
     ) -> bool {
+        if self.priming {
+            let required = self.prebuffer_samples.max(out_mono.len());
+            if consumer.occupied_len() < required {
+                self.fill_fadeout_or_silence(out_mono);
+                return false;
+            }
+            self.priming = false;
+        }
+
         let got = consumer.pop_slice(out_mono);
         if got > 0 {
+            self.has_streamed = true;
             self.last_sample = out_mono[got - 1];
             self.in_underrun = false;
             self.fadeout_remaining = 0;
         }
 
         if got == out_mono.len() {
+            return false;
+        }
+
+        // Before the capture thread delivers its first primed audio samples, emit silence
+        // without inflating underrun_events during idle startup.
+        if !self.has_streamed {
+            self.fill_fadeout_or_silence(&mut out_mono[got..]);
             return false;
         }
 
@@ -347,14 +377,23 @@ impl RenderUnderrunSmoother {
                 self.fadeout_remaining = 0;
             }
         }
+        if self.prebuffer_samples > 0 && self.has_streamed {
+            self.priming = true;
+        }
 
+        self.fill_fadeout_or_silence(&mut out_mono[got..]);
+        new_underrun
+    }
+
+    #[inline]
+    fn fill_fadeout_or_silence(&mut self, dst: &mut [f32]) {
         let inv_len = if self.fadeout_len > 0 {
             1.0 / (self.fadeout_len as f32)
         } else {
             0.0
         };
 
-        for s in &mut out_mono[got..] {
+        for s in dst.iter_mut() {
             if self.fadeout_remaining > 0 {
                 self.fadeout_remaining -= 1;
                 let g = (self.fadeout_remaining as f32) * inv_len;
@@ -366,8 +405,6 @@ impl RenderUnderrunSmoother {
                 self.last_sample = 0.0;
             }
         }
-
-        new_underrun
     }
 }
 

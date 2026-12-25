@@ -131,6 +131,32 @@ public class MicStudioPhase3Tests
     }
 
     [Test]
+    public void EndpointDetection_PrefersStereoCableInputOverCableIn16Ch()
+    {
+        var host = new FakeAudioHost
+        {
+            ScanResult = new MicStudioEndpointScan(
+                CaptureEndpoints:
+                [
+                    new MicStudioAudioEndpoint("cap-buds4", "Headset (Isaac's Buds4 Pro)", AudioEndpointDirection.Capture, true, 16_000, 1, true, false, false)
+                ],
+                RenderEndpoints:
+                [
+                    new MicStudioAudioEndpoint("ren-16ch", "CABLE In 16ch (VB-Audio Virtual Cable)", AudioEndpointDirection.Render, false, 48_000, 16, false, true, false),
+                    new MicStudioAudioEndpoint("ren-2ch", "CABLE Input (VB-Audio Virtual Cable)", AudioEndpointDirection.Render, false, 48_000, 2, false, true, false),
+                    new MicStudioAudioEndpoint("ren-buds", "Headphones (Isaac's Buds4 Pro)", AudioEndpointDirection.Render, true, 48_000, 2, true, false, false)
+                ],
+                DefaultRenderIsVirtualCable: false)
+        };
+
+        using var watcher = new FakeProfileWatcher();
+        using var vm = new MicStudioPageViewModel(host, watcher, new MicStudioSettings(), []);
+
+        vm.SelectedRenderEndpoint!.Id.Should().Be("ren-2ch");
+        vm.MonitorEndpoints.Select(e => e.Id).Should().Equal("ren-buds");
+    }
+
+    [Test]
     public void LocalMonitorDropdown_ExcludesCurrentlySelectedRenderEndpointEvenIfNotTaggedVirtualCable()
     {
         var host = new FakeAudioHost

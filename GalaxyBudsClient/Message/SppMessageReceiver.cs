@@ -57,6 +57,8 @@ public class SppMessageReceiver
     public event EventHandler<FitTestDecoder>? FitTestResult;
     public event EventHandler<DebugSkuDecoder>? DebugSkuUpdate;
     public event EventHandler<HiddenCmdDataDecoder>? HiddenCmdData;
+    public event EventHandler<CustomEqualizerDataDecoder>? CustomEqualizerDataResponse;
+    public event EventHandler<(bool SpatialAudio, bool HeadTracking)>? SpatialAudioUpdated;
 
     public void MessageReceiver(object? sender, SppMessage e)
     {
@@ -79,14 +81,22 @@ public class SppMessageReceiver
         if (msg.Id == MsgIds.FIND_MY_EARBUDS_STOP)
             FindMyGearStopped?.Invoke(this, EventArgs.Empty);
 
-        // Incoming acknowledgements can decode as MsgTypes.Request.
-        if (msg.TargetModel is not (Models.Buds4Pro or Models.BudsOn) || msg.IsFragment)
-            return;
-
         // Settings may arrive directly or as the echoed payload inside a 0x42 acknowledgement.
         var (id, payload) = decoder is AcknowledgementDecoder ack
             ? (ack.Id, ack.RawParameters)
             : (msg.Id, msg.Payload);
+        if (id == MsgIds.SET_SPATIAL_AUDIO && !msg.IsFragment)
+        {
+            if (payload is [<= 1, <= 1])
+                SpatialAudioUpdated?.Invoke(this, (payload[0] == 1, payload[1] == 1));
+            else if (payload is [<= 1])
+                SpatialAudioUpdated?.Invoke(this, (payload[0] == 1, false));
+        }
+
+        // Incoming acknowledgements can decode as MsgTypes.Request.
+        if (msg.TargetModel is not (Models.Buds4Pro or Models.BudsOn) || msg.IsFragment)
+            return;
+
         switch (id)
         {
             case MsgIds.NOISE_REDUCTION_LEVEL when msg.TargetModel == Models.Buds4Pro && payload is [<= 4]:
@@ -190,6 +200,9 @@ public class SppMessageReceiver
                 break; 
             case HiddenCmdDataDecoder p:
                 HiddenCmdData?.Invoke(this, p);
+                break;
+            case CustomEqualizerDataDecoder p:
+                CustomEqualizerDataResponse?.Invoke(this, p);
                 break;
             case VoiceWakeupEventDecoder p:
                 if (p.ResultCode == 1)

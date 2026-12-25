@@ -67,19 +67,20 @@
                         </StackPanel>
                     </StackPanel>
 
-                    <StackPanel Grid.Row="1" Grid.ColumnSpan="4" Orientation="Horizontal" Spacing="10" Margin="0,12,0,0">
+                    <WrapPanel Grid.Row="1" Grid.ColumnSpan="4" Orientation="Horizontal" Margin="0,12,0,0">
                         <Button Classes="accent"
                                 IsEnabled="{Binding IsHostSupported}"
                                 Click="OnToggleEngineClicked"
-                                MinWidth="160">
+                                MinWidth="150"
+                                Margin="0,0,8,4">
                             <TextBlock Text="{Binding IsEngineRunning, Converter={x:Static pages:MicStudioConverters.StartStopText}}" />
                         </Button>
-                        <Button Content="Re-scan Devices" Click="OnRefreshEndpointsClicked" />
-                        <Button Content="VB-Cable Setup Wizard" Click="OnOpenWizardClicked" />
-                        <Border CornerRadius="4" Padding="8,4" Background="{DynamicResource ControlFillColorSecondaryBrush}" VerticalAlignment="Center">
+                        <Button Content="Re-scan Devices" Click="OnRefreshEndpointsClicked" Margin="0,0,8,4" />
+                        <Button Content="VB-Cable Setup Wizard" Click="OnOpenWizardClicked" Margin="0,0,8,4" />
+                        <Border CornerRadius="4" Padding="8,4" Background="{DynamicResource ControlFillColorSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,0,4">
                             <TextBlock Text="{Binding ActiveAutoProfileLabel}" FontSize="12" />
                         </Border>
-                    </StackPanel>
+                    </WrapPanel>
                 </Grid>
             </Border>
 
@@ -95,14 +96,18 @@
                     Content="Capture Microphone (Input)"
                     Description="Auto-selects Samsung Galaxy Buds Hands-Free or LE Audio capture endpoint"
                     Symbol="Mic"
+                    ComboBoxMaxWidth="360"
                     ItemsSource="{Binding CaptureEndpoints}"
+                    DisplayMemberBinding="{Binding DisplayLabel}"
                     SelectedValue="{Binding SelectedCaptureEndpoint}" />
 
                 <controls:SettingsComboBoxItem
                     Content="Virtual Mic Sink (Output)"
                     Description="Select VB-Cable 'CABLE Input' so Discord/Teams/Zoom can read 'CABLE Output'"
                     Symbol="Speaker2"
+                    ComboBoxMaxWidth="360"
                     ItemsSource="{Binding RenderEndpoints}"
+                    DisplayMemberBinding="{Binding DisplayLabel}"
                     SelectedValue="{Binding SelectedRenderEndpoint}" />
 
                 <controls:SettingsSwitchItem
@@ -115,8 +120,10 @@
                     Content="Local Monitor Playback Device"
                     Description="Secondary playback sink (never blocks the primary virtual microphone)"
                     Symbol="SpeakerEdit"
+                    ComboBoxMaxWidth="360"
                     IsEnabled="{Binding MonitorEnabled}"
                     ItemsSource="{Binding MonitorEndpoints}"
+                    DisplayMemberBinding="{Binding DisplayLabel}"
                     SelectedValue="{Binding SelectedMonitorEndpoint}" />
             </controls:SettingsGroup>
 
@@ -136,8 +143,8 @@
                         </Grid>
                         <Slider Minimum="0" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True"
                                 Value="{Binding SuppressionStrengthPercent}" />
-                        <TextBlock FontSize="11" Opacity="0.7"
-                                   Text="Exact perceptual attenuation curve: atten_lim_db(s) = 60 × s^1.5 with 10 ms smoothing and sample-exact phase-aligned wet/dry mix." />
+                        <TextBlock FontSize="11" Opacity="0.7" TextWrapping="Wrap"
+                                   Text="40–65% recommended for natural voice clarity (100% / 60 dB applies maximum aggressive suppression). Curve: atten_lim_db(s) = 60 × s^1.5 with 10 ms smoothing and sample-exact phase-aligned wet/dry mix." />
                     </StackPanel>
                 </Border>
 
@@ -157,7 +164,9 @@
                     Content="Neural Enhancement Engine Tier"
                     Description="Choose between ultra-low-latency RNNoise, 16 kHz GTCRN ONNX, or optional DeepFilterNet3_ll"
                     Symbol="SparkleCircle"
+                    ComboBoxMaxWidth="360"
                     ItemsSource="{Binding TierOptions}"
+                    DisplayMemberBinding="{Binding Label}"
                     SelectedValue="{Binding SelectedTierOption}" />
 
                 <Border Padding="14,8" IsVisible="{Binding IsGtcrnSelected}">

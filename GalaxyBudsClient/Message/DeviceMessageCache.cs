@@ -33,6 +33,7 @@ public class DeviceMessageCache
         SppMessageReceiver.Instance.ExtendedStatusUpdate += (_, decoder) => ExtendedStatusUpdate = decoder;
         SppMessageReceiver.Instance.StatusUpdate += (_, decoder) => StatusUpdate = decoder;
         SppMessageReceiver.Instance.GetAllDataResponse += (_, decoder) => DebugGetAllData = decoder;
+        SppMessageReceiver.Instance.CustomEqualizerDataResponse += (_, decoder) => CustomEqualizerData = decoder;
         SppMessageReceiver.Instance.BaseUpdate += (_, update) =>
         {
             if (update.BatteryCase <= 100 || BasicStatusUpdateWithValidCase == null) // 101 = Disconnected
@@ -50,6 +51,7 @@ public class DeviceMessageCache
         ExtendedStatusUpdate = null;
         StatusUpdate = null;
         DebugSku = null;
+        CustomEqualizerData = null;
         BasicStatusUpdateWithValidCase = null;
 
         // Controls that echo multiple settings in one packet need a fresh snapshot.
@@ -64,6 +66,7 @@ public class DeviceMessageCache
 
     public DebugGetAllDataDecoder? DebugGetAllData { private set; get; }
     public DebugSkuDecoder? DebugSku { private set; get; }
+    public CustomEqualizerDataDecoder? CustomEqualizerData { private set; get; }
     public ExtendedStatusUpdateDecoder? ExtendedStatusUpdate { private set; get; }
     public StatusUpdateDecoder? StatusUpdate { private set; get; }
 

@@ -48,6 +48,7 @@ public sealed class AppProfileCoordinator : IDisposable
     private readonly object _sync = new();
 
     private CancellationTokenSource? _debounceCts;
+    private AppProfileActivityEvent? _lastActivity;
     private ProfileBaselineSnapshot? _baseline;
     private string? _activeRuleId;
     private string? _activeRuleName;
@@ -144,10 +145,22 @@ public sealed class AppProfileCoordinator : IDisposable
             : trimmed;
     }
 
+    public void ReevaluateNow()
+    {
+        if (_disposed)
+            return;
+        var activity = _lastActivity;
+        if (activity != null)
+        {
+            OnActivityChanged(this, activity);
+        }
+    }
+
     private void OnActivityChanged(object? sender, AppProfileActivityEvent activity)
     {
         if (_disposed)
             return;
+        _lastActivity = activity;
 
         if (!_isEnabledProvider())
         {

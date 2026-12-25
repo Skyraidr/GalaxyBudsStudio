@@ -156,6 +156,7 @@ public class App : Application
         BluetoothImpl.Instance.Connected += OnConnected;
         SppMessageReceiver.Instance.StatusUpdate += OnStatusUpdate;
         SppMessageReceiver.Instance.OtherOption += HandleOtherTouchOption;
+        SppMessageReceiver.Instance.CustomEqualizerDataResponse += OnCustomEqualizerDataResponse;
         // ExtendedStatusUpdate subscribed earlier (before MainWindow) — see comment there
         SppMessageReceiver.Instance.NoiseControlUpdateResponse += OnNoiseControlUpdate;
 
@@ -205,11 +206,13 @@ public class App : Application
     }
     
     private bool _customEqReapplied;
+    private bool _pendingCustomEqConnectSync;
 
     private void OnConnected(object? sender, EventArgs e)
     {
         _popupShown = false;
         _customEqReapplied = false;
+        _pendingCustomEqConnectSync = false;
     }
 
     private void OnBluetoothError(object? sender, BluetoothException e)
@@ -223,6 +226,7 @@ public class App : Application
         WindowIconRenderer.ResetIconToDefault();
         _popupShown = false;
         _customEqReapplied = false;
+        _pendingCustomEqConnectSync = false;
     }
     
     private void OnExtendedStatusUpdate(object? sender, ExtendedStatusUpdateDecoder e)
@@ -243,17 +247,68 @@ public class App : Application
         if(BluetoothImpl.Instance.DeviceSpec.Supports(Features.DebugSku))
             _ = BluetoothImpl.Instance.SendRequestAsync(MsgIds.DEBUG_SKU);
 
-        // Re-apply the saved custom EQ ONCE per connection when appropriate. If the earbuds report
-        // an active non-flat preset (1..5), treat the earbuds/Wearable as authoritative so we never
-        // overwrite the user's phone-side preset on reconnect (Issue #720 Part A).
+        // Re-apply or sync the custom EQ ONCE per connection when appropriate:
+        // - Wire modes 1..5 (active non-flat preset): earbuds/Wearable are authoritative (Part A).
+        // - Wire mode 7 (Custom on Buds4 Pro / Buds3/4): query 0x69 first so any non-zero
+        //   Wearable custom curve is synced into Device.CustomEqualizerBands before any write (Part B).
+        // - Wire mode 0 (Flat after power cycle): re-apply local custom curve if enabled.
         if (!_customEqReapplied)
         {
             _customEqReapplied = true;
-            if (BluetoothImpl.Instance.DeviceSpec.Supports(Features.CustomEqualizer) &&
-                ShouldReapplyCustomEqualizerOnConnect(e, BluetoothImpl.Instance.Device.Current))
+            if (BluetoothImpl.Instance.DeviceSpec.Supports(Features.CustomEqualizer))
             {
-                _ = ReapplyCustomEqualizerAsync();
+                if (ShouldQueryCustomEqualizerOnConnect(e))
+                {
+                    _pendingCustomEqConnectSync = true;
+                    _ = BluetoothImpl.Instance.SendRequestAsync(MsgIds.CUSTOM_EQUALIZE_RECV);
+                }
+                else if (ShouldReapplyCustomEqualizerOnConnect(e, BluetoothImpl.Instance.Device.Current))
+                {
+                    _ = ReapplyCustomEqualizerAsync();
+                }
             }
+        }
+    }
+
+    internal static bool ShouldQueryCustomEqualizerOnConnect(ExtendedStatusUpdateDecoder status)
+    {
+        return status.EqualizerMode == SetEqualizerEncoder.CustomPresetFor(status.TargetModel) + 1;
+    }
+
+    internal static bool SyncEarbudCustomBandsToDevice(CustomEqualizerDataDecoder data, Device? device)
+    {
+        if (device == null || !data.HasNonZeroCustomBands)
+            return false;
+
+        var synced = data.ToIntBands();
+        device.CustomEqualizerBands = synced;
+        device.CustomEqualizerEnabled = true;
+
+        if (device.CustomEqualizerSlots is { Length: > 0 } slots)
+        {
+            var slotIdx = Math.Clamp(device.CustomEqualizerActiveSlot, 0, slots.Length - 1);
+            slots[slotIdx] = (int[])synced.Clone();
+        }
+
+        return true;
+    }
+
+    private void OnCustomEqualizerDataResponse(object? sender, CustomEqualizerDataDecoder data)
+    {
+        var device = BluetoothImpl.Instance.Device.Current;
+        var syncedFromEarbuds = SyncEarbudCustomBandsToDevice(data, device);
+
+        if (!_pendingCustomEqConnectSync)
+            return;
+
+        _pendingCustomEqConnectSync = false;
+
+        // Only re-push local saved bands when the earbuds returned an all-zero table despite
+        // reporting Custom mode (power-cycled firmware table). Non-zero earbud curves are preserved.
+        if (!syncedFromEarbuds &&
+            device is { CustomEqualizerEnabled: true, CustomEqualizerBands.Length: 9 })
+        {
+            _ = ReapplyCustomEqualizerAsync();
         }
     }
 
@@ -291,7 +346,12 @@ public class App : Application
     {
         if (!BluetoothImpl.Instance.DeviceSpec.Supports(Features.CustomEqualizer))
             return;
-        if (BluetoothImpl.Instance.Device.Current is not { CustomEqualizerEnabled: true } device ||
+        var currentDevice = BluetoothImpl.Instance.Device.Current;
+        if (DeviceMessageCache.Instance.CustomEqualizerData is { HasNonZeroCustomBands: true } cached)
+        {
+            SyncEarbudCustomBandsToDevice(cached, currentDevice);
+        }
+        if (currentDevice is not { CustomEqualizerEnabled: true } device ||
             device.CustomEqualizerBands is not { Length: 9 } bands)
             return;
 

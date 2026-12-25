@@ -7,12 +7,16 @@ namespace GalaxyBudsClient.Tests;
 [TestFixture]
 public class SetOtherOptionTests
 {
-    // Captured from pinch-and-hold gestures on Galaxy Buds3 Pro.
-    [TestCase(1, TouchOptions.OtherL)]
-    [TestCase(0, TouchOptions.OtherR)]
-    public void Buds3Pro_SideFlag_SelectsCustomAction(byte payload, TouchOptions expected)
+    // Captured from pinch-and-hold gestures on Galaxy Buds3 Pro and Galaxy Buds4 Pro (R640XXU0AZK3).
+    [TestCase(Models.Buds3Pro, 1, TouchOptions.OtherL)]
+    [TestCase(Models.Buds3Pro, 0, TouchOptions.OtherR)]
+    [TestCase(Models.Buds4, 1, TouchOptions.OtherL)]
+    [TestCase(Models.Buds4, 0, TouchOptions.OtherR)]
+    [TestCase(Models.Buds4Pro, 1, TouchOptions.OtherL)]
+    [TestCase(Models.Buds4Pro, 0, TouchOptions.OtherR)]
+    public void Buds3ProAndBuds4_SideFlag_SelectsCustomAction(Models model, byte payload, TouchOptions expected)
     {
-        Decode(Models.Buds3Pro, payload).Should().Be(expected.ToString());
+        Decode(model, payload).Should().Be(expected.ToString());
     }
 
     [TestCase(Models.Buds3Pro, 5, TouchOptions.OtherL)]

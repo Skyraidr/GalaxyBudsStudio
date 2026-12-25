@@ -39,10 +39,22 @@ public partial class EqualizerPageViewModel : MainPageViewModelBase
 
     private void OnAnyMessageDecoded(object? sender, BaseMessageDecoder decoder)
     {
-        // Custom EQ display is driven by the app's saved slots (see OnExtendedStatusUpdate and
-        // ApplyEqOptionAsync), not the firmware read-back. The Buds4 Pro's CUSTOM_EQUALIZE_RECV
-        // decode is unreliable (comes back flat) and would otherwise zero the sliders on launch,
-        // so the firmware read-back is intentionally ignored — the app is the source of truth.
+        // Issue #720 Part B: when the earbuds return a non-zero custom 9-band table in 0x69
+        // (e.g. configured in Galaxy Wearable), sync it into the active slot and sliders without
+        // sending a write back. Flat/all-zero read-backs are ignored so saved local curves stay intact.
+        if (decoder is not CustomEqualizerDataDecoder { HasNonZeroCustomBands: true } eqData)
+            return;
+
+        var bands = eqData.ToIntBands();
+        _customSlots[_activeCustomSlot] = (int[])bands.Clone();
+        App.SyncEarbudCustomBandsToDevice(eqData, BluetoothImpl.Instance.Device.Current);
+
+        if (!IsCustomEqEnabled)
+            return;
+
+        _isSyncingEqOption = true;
+        try { LoadActiveSlotIntoBands(); }
+        finally { _isSyncingEqOption = false; }
     }
 
     private async Task SendCustomEqAsync()

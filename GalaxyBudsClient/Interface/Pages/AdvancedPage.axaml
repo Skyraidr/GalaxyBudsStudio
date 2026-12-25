@@ -123,6 +123,27 @@
                     </Interaction.Behaviors>
                 </controls:SettingsSwitchItem>
 
+                <controls:SettingsSwitchItem Content="{ext:Translate {x:Static i18N:Keys.AdvSpatialAudio}}"
+                                             Description="{ext:Translate {x:Static i18N:Keys.AdvSpatialAudioDesc}}"
+                                             IsChecked="{Binding IsSpatialAudioEnabled}"
+                                             Symbol="SoundWaveCircle"
+                                             IsClickEnabled="True">
+                    <Interaction.Behaviors>
+                        <ext:RequiresFeatureBehavior Feature="SpatialSensor" />
+                    </Interaction.Behaviors>
+                </controls:SettingsSwitchItem>
+
+                <controls:SettingsSwitchItem Content="{ext:Translate {x:Static i18N:Keys.AdvSpatialHeadTracking}}"
+                                             Description="{ext:Translate {x:Static i18N:Keys.AdvSpatialHeadTrackingDesc}}"
+                                             IsChecked="{Binding IsSpatialAudioHeadTrackingEnabled}"
+                                             IsEnabled="{Binding IsSpatialAudioEnabled}"
+                                             Symbol="HeadphonesSoundWave"
+                                             IsClickEnabled="True">
+                    <Interaction.Behaviors>
+                        <ext:RequiresFeatureBehavior Feature="HeadTracking" />
+                    </Interaction.Behaviors>
+                </controls:SettingsSwitchItem>
+
                 <controls:SettingsSwitchItem Content="{ext:Translate {x:Static i18N:Keys.AdvAdjustSoundSync}}"
                                              Description="{ext:Translate {x:Static i18N:Keys.AdvAdjustSoundSyncDesc}}"
                                              IsChecked="{Binding IsAdjustSoundSyncEnabled}"

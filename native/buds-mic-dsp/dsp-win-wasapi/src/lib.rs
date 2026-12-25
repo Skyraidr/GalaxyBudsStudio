@@ -21,7 +21,8 @@ pub use state_machine::{
     EndpointDirection, EngineState, FadeInEnvelope, HotSwapController, RenderUnderrunSmoother,
     WasapiEnumerationResult, WasapiStatus, AUDCLNT_E_DEVICE_INVALIDATED, HOTSWAP_DEBOUNCE_MS,
     HOTSWAP_FADEIN_SAMPLES_48K, RENDER_SAMPLE_RATE_HZ, RINGBUF_HIGH_WATERMARK_SAMPLES_48K,
-    RINGBUF_TARGET_JITTER_SAMPLES_48K, UNDERRUN_FADEOUT_SAMPLES_48K,
+    RINGBUF_PREBUFFER_SAMPLES_48K, RINGBUF_TARGET_JITTER_SAMPLES_48K,
+    UNDERRUN_FADEOUT_SAMPLES_48K,
 };
 
 #[cfg(windows)]
@@ -158,22 +159,22 @@ mod tests {
         let (mut prod, mut cons) = rb.split();
         let mut smoother = RenderUnderrunSmoother::new(UNDERRUN_FADEOUT_SAMPLES_48K);
 
-        // Push 2400 samples (50 ms at 48 kHz) simulating BT crystal clock running faster than VB-Cable.
-        let burst = vec![0.25_f32; 2400];
-        assert_eq!(prod.push_slice(&burst), 2400);
-        assert_eq!(cons.occupied_len(), 2400);
+        // Push 3600 samples (75 ms at 48 kHz) simulating BT crystal clock running faster than VB-Cable.
+        let burst = vec![0.25_f32; 3600];
+        assert_eq!(prod.push_slice(&burst), 3600);
+        assert_eq!(cons.occupied_len(), 3600);
 
-        // Watermark guard trims excess oldest samples back to target (~25 ms = 1200 samples).
+        // Watermark guard trims excess oldest samples back to target (~35 ms = 1680 samples).
         let trimmed = smoother.clamp_clock_drift(
             &mut cons,
             RINGBUF_HIGH_WATERMARK_SAMPLES_48K,
             RINGBUF_TARGET_JITTER_SAMPLES_48K,
         );
-        assert_eq!(trimmed, 2400 - RINGBUF_TARGET_JITTER_SAMPLES_48K);
+        assert_eq!(trimmed, 3600 - RINGBUF_TARGET_JITTER_SAMPLES_48K);
         assert_eq!(cons.occupied_len(), RINGBUF_TARGET_JITTER_SAMPLES_48K);
         assert_eq!(smoother.drift_trimmed_samples(), trimmed as u64);
 
-        // Under watermark (<= 30 ms), zero samples are dropped.
+        // Under watermark (<= 60 ms), zero samples are dropped.
         assert_eq!(
             smoother.clamp_clock_drift(
                 &mut cons,
@@ -182,5 +183,71 @@ mod tests {
             ),
             0
         );
+    }
+
+    #[test]
+    fn prebuffer_absorbs_bt_hfp_20ms_packet_bursts_with_zero_underruns() {
+        use ringbuf::traits::Observer;
+
+        let rb = HeapRb::<f32>::new(8192);
+        let (mut prod, mut cons) = rb.split();
+        let mut smoother = RenderUnderrunSmoother::with_prebuffer(
+            UNDERRUN_FADEOUT_SAMPLES_48K,
+            RINGBUF_PREBUFFER_SAMPLES_48K,
+        );
+        let mut out = vec![0.0_f32; 480]; // 10 ms render period at 48 kHz
+
+        // During initial startup priming (before 30 ms cushion), emit silence with 0 underrun counts.
+        assert!(!smoother.drain_or_fadeout(&mut cons, &mut out));
+        assert_eq!(smoother.underrun_events(), 0);
+        assert!(out.iter().all(|&s| s == 0.0));
+
+        // Deliver two 20 ms HFP bursts (960 samples each = 1920 >= 1440 prebuffer).
+        let burst = vec![0.5_f32; 960];
+        assert_eq!(prod.push_slice(&burst), 960);
+        assert!(!smoother.drain_or_fadeout(&mut cons, &mut out)); // still priming (< 1440)
+        assert_eq!(prod.push_slice(&burst), 960);
+        assert_eq!(cons.occupied_len(), 1920);
+
+        // Now alternate 10 ms render drains with bursty 20 ms capture arrivals (simulating HFP jitter):
+        for step in 0..20 {
+            if step % 2 == 1 {
+                assert_eq!(prod.push_slice(&burst), 960);
+            }
+            assert!(!smoother.drain_or_fadeout(&mut cons, &mut out));
+            assert!(out.iter().all(|&s| (s - 0.5).abs() < 1e-6));
+        }
+        assert_eq!(smoother.underrun_events(), 0);
+    }
+
+    #[test]
+    fn startup_before_first_primed_capture_never_increments_underrun_count() {
+        let rb = HeapRb::<f32>::new(8192);
+        let (mut prod, mut cons) = rb.split();
+
+        // Even with prebuffer=0, idle render callbacks before capture delivers audio must stay at 0 underruns.
+        let mut no_prebuf = RenderUnderrunSmoother::new(UNDERRUN_FADEOUT_SAMPLES_48K);
+        let mut out = vec![1.0_f32; 480];
+        for _ in 0..5 {
+            assert!(!no_prebuf.drain_or_fadeout(&mut cons, &mut out));
+            assert!(out.iter().all(|&s| s == 0.0));
+        }
+        assert_eq!(no_prebuf.underrun_events(), 0);
+
+        // With prebuffer=1440 and a large initial render wakeup (1920 frames > 1440),
+        // priming waits until at least max(prebuffer, out.len()) samples exist so startup never triggers an underrun.
+        let mut prebuf = RenderUnderrunSmoother::with_prebuffer(
+            UNDERRUN_FADEOUT_SAMPLES_48K,
+            RINGBUF_PREBUFFER_SAMPLES_48K,
+        );
+        let mut big_out = vec![0.0_f32; 1920];
+        assert_eq!(prod.push_slice(&vec![0.3_f32; 1440]), 1440);
+        assert!(!prebuf.drain_or_fadeout(&mut cons, &mut big_out));
+        assert_eq!(prebuf.underrun_events(), 0);
+
+        assert_eq!(prod.push_slice(&vec![0.3_f32; 480]), 480);
+        assert!(!prebuf.drain_or_fadeout(&mut cons, &mut big_out));
+        assert_eq!(prebuf.underrun_events(), 0);
+        assert!(big_out.iter().all(|&s| (s - 0.3).abs() < 1e-6));
     }
 }

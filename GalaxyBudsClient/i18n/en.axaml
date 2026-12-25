@@ -616,6 +616,10 @@ You might need to manually reconnect your earbuds.</sys:String>
     <sys:String x:Key="adv_extra_clear_call_desc">Boost call clarity. Most useful when you're somewhere noisy and using earbuds. Uses more battery.</sys:String>
     <sys:String x:Key="adv_adjust_sound_sync">Game mode</sys:String>
     <sys:String x:Key="adv_adjust_sound_sync_desc">Minimize audio latency (only works when using SSC bluetooth codec)</sys:String>
+    <sys:String x:Key="adv_spatial_audio">360 Audio</sys:String>
+    <sys:String x:Key="adv_spatial_audio_desc">Enable onboard 360 spatial audio processing on the earbuds</sys:String>
+    <sys:String x:Key="adv_spatial_head_tracking">360 Audio head tracking</sys:String>
+    <sys:String x:Key="adv_spatial_head_tracking_desc">Keep spatial audio anchored as you move your head</sys:String>
     <sys:String x:Key="adv_passthrough">Relieve pressure with ambient sound</sys:String>
     <sys:String x:Key="adv_passthrough_desc">This can prevent a feeling of stuffiness or compression when you're not using active noise canceling</sys:String>
     <sys:String x:Key="adv_hotkey">Keyboard hotkeys</sys:String>

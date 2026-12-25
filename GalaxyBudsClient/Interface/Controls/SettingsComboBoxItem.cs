@@ -73,6 +73,9 @@ public class SettingsComboBoxItem : SettingsSymbolItem
     
     public static readonly StyledProperty<object?> ToolButtonContentProperty =
         AvaloniaProperty.Register<SettingsComboBoxItem, object?>(nameof(ToolButtonContent));
+
+    public static readonly StyledProperty<double> ComboBoxMaxWidthProperty =
+        AvaloniaProperty.Register<SettingsComboBoxItem, double>(nameof(ComboBoxMaxWidth), double.PositiveInfinity);
     
     public event EventHandler<SelectionChangedEventArgs>? SelectionChanged
     {
@@ -124,6 +127,12 @@ public class SettingsComboBoxItem : SettingsSymbolItem
         set => SetValue(ToolButtonContentProperty, value);
     }
 
+    public double ComboBoxMaxWidth
+    {
+        get => GetValue(ComboBoxMaxWidthProperty);
+        set => SetValue(ComboBoxMaxWidthProperty, value);
+    }
+
     private void OnSelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
         SelectedValue = _comboBox.SelectedValue;
@@ -160,6 +169,10 @@ public class SettingsComboBoxItem : SettingsSymbolItem
         else if (change.Property == IsToolButtonEnabledProperty)
         {
             _toolButton.IsEnabled = IsToolButtonEnabled;
+        }
+        else if (change.Property == ComboBoxMaxWidthProperty)
+        {
+            _comboBox.MaxWidth = ComboBoxMaxWidth;
         }
         else
         {

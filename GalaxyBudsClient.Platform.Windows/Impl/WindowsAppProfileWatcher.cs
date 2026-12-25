@@ -241,8 +241,8 @@ public sealed partial class WindowsAppProfileWatcher : IAppProfileWatcher
                     if (device == null)
                         continue;
 
-                    var obj = device.Activate(iidMgr2, 0x17, IntPtr.Zero);
-                    if (obj is IAudioSessionManager2 mgr)
+                    var hr = device.Activate(in iidMgr2, 0x17, IntPtr.Zero, out var obj);
+                    if (hr == 0 && obj is IAudioSessionManager2 mgr)
                     {
                         var sink = new SessionNotificationSink(() => RefreshAndEmitIfChanged());
                         if (mgr.RegisterSessionNotification(sink) == 0)
@@ -287,7 +287,7 @@ public sealed partial class WindowsAppProfileWatcher : IAppProfileWatcher
                     if (device == null)
                         continue;
 
-                    if (device.Activate(iidMgr2, 0x17, IntPtr.Zero) is not IAudioSessionManager2 mgr)
+                    if (device.Activate(in iidMgr2, 0x17, IntPtr.Zero, out var obj) != 0 || obj is not IAudioSessionManager2 mgr)
                         continue;
 
                     mgr.GetSessionEnumerator(out var sessionEnum);
@@ -434,41 +434,41 @@ public sealed partial class WindowsAppProfileWatcher : IAppProfileWatcher
     [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
     private class MMDeviceEnumeratorCom { }
 
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("A95664D2-9614-4F35-A746-DE8DB63617E6")]
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("A95664D2-9614-4F35-A746-DE8DB63617E6")]
     private interface IMMDeviceEnumerator
     {
         void EnumAudioEndpoints(EDataFlow dataFlow, int dwStateMask, out IMMDeviceCollection ppDevices);
     }
 
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E")]
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E")]
     private interface IMMDeviceCollection
     {
         void GetCount(out uint pcDevices);
         void Item(uint nDevice, out IMMDevice ppDevice);
     }
 
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("D666063F-1587-4E43-81F1-B948E807363F")]
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("D666063F-1587-4E43-81F1-B948E807363F")]
     private interface IMMDevice
     {
-        [return: MarshalAs(UnmanagedType.IUnknown)]
-        object Activate([MarshalAs(UnmanagedType.LPStruct)] Guid iid, int dwClsCtx, IntPtr pActivationParams);
+        [PreserveSig]
+        int Activate(in Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
     }
 
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("641DD20B-4D41-49CC-ABA3-174B9477BB08")]
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("641DD20B-4D41-49CC-ABA3-174B9477BB08")]
     private interface IAudioSessionNotification
     {
         [PreserveSig]
         int OnSessionCreated(IAudioSessionControl newSession);
     }
 
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8")]
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8")]
     private interface IAudioSessionEnumerator
     {
         void GetCount(out int sessionCount);
         void GetSession(int sessionCount, out IAudioSessionControl session);
     }
 
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F")]
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F")]
     private interface IAudioSessionManager2
     {
         // IAudioSessionManager methods (vtable slots 3..4)
@@ -480,13 +480,13 @@ public sealed partial class WindowsAppProfileWatcher : IAppProfileWatcher
         [PreserveSig] int UnregisterSessionNotification(IAudioSessionNotification sessionNotification);
     }
 
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("F4B1A599-7266-4319-A8CA-E70ACB11E8CD")]
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("F4B1A599-7266-4319-A8CA-E70ACB11E8CD")]
     private interface IAudioSessionControl
     {
         void GetState(out int pRetVal);
     }
 
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D")]
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D")]
     private interface IAudioSessionControl2
     {
         // IAudioSessionControl methods (vtable slots 3..11)

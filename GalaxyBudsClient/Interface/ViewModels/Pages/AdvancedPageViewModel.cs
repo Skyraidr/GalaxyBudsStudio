@@ -24,6 +24,11 @@ public partial class AdvancedPageViewModel : MainPageViewModelBase
         SppMessageReceiver.Instance.ExtendedStatusUpdate += OnExtendedStatusUpdate;
         SppMessageReceiver.Instance.VoiceCommandsUpdated += (_, enabled) => SyncSettings(() => IsVoiceCommandsEnabled = enabled);
         SppMessageReceiver.Instance.AutomaticEarDetectionUpdated += (_, enabled) => SyncSettings(() => IsAutomaticEarDetectionEnabled = enabled);
+        SppMessageReceiver.Instance.SpatialAudioUpdated += (_, state) => SyncSettings(() =>
+        {
+            IsSpatialAudioEnabled = state.SpatialAudio;
+            IsSpatialAudioHeadTrackingEnabled = state.SpatialAudio && state.HeadTracking;
+        });
         DeviceMessageCache.Instance.Cleared += () => HasEarDetectionSetting = false;
         BluetoothImpl.Instance.Device.DeviceChanged += (_, _) => this.RaisePropertyChanged(nameof(ShowAutoPause));
         Loc.LanguageUpdated += UpdateVoiceCommandsDescription;
@@ -48,6 +53,8 @@ public partial class AdvancedPageViewModel : MainPageViewModelBase
             IsSeamlessConnectionEnabled = e.SeamlessConnectionEnabled;
             IsCallpathControlEnabled = e.CallPathControl;
             IsExtraClearCallEnabled = e.ExtraClearCallSound;
+            IsSpatialAudioEnabled = e.SpatialAudio;
+            IsSpatialAudioHeadTrackingEnabled = e.SpatialAudio && e.SpatialAudioHeadTracking;
             IsAdjustSoundSyncEnabled = e.AdjustSoundSync;
         });
     }
@@ -101,10 +108,35 @@ public partial class AdvancedPageViewModel : MainPageViewModelBase
             case nameof(IsExtraClearCallEnabled):
                 await BluetoothImpl.Instance.SendRequestAsync(MsgIds.EXTRA_CLEAR_SOUND_CALL, IsExtraClearCallEnabled);
                 break;
+            case nameof(IsSpatialAudioEnabled) when BluetoothImpl.Instance.DeviceSpec.Supports(Features.SpatialSensor):
+                if (!IsSpatialAudioEnabled && IsSpatialAudioHeadTrackingEnabled)
+                    SyncSettings(() => IsSpatialAudioHeadTrackingEnabled = false);
+                await SendOnboardSpatialAudioAsync();
+                break;
+            case nameof(IsSpatialAudioHeadTrackingEnabled) when BluetoothImpl.Instance.DeviceSpec.Supports(Features.HeadTracking):
+                await SendOnboardSpatialAudioAsync();
+                break;
             case nameof(IsAdjustSoundSyncEnabled):
                 await BluetoothImpl.Instance.SendRequestAsync(MsgIds.ADJUST_SOUND_SYNC, IsAdjustSoundSyncEnabled);
                 break;
         }
+    }
+
+    private async System.Threading.Tasks.Task SendOnboardSpatialAudioAsync()
+    {
+        var payload = BuildSpatialAudioPayload(
+            BluetoothImpl.Instance.DeviceSpec.Device,
+            IsSpatialAudioEnabled,
+            IsSpatialAudioHeadTrackingEnabled);
+        await BluetoothImpl.Instance.SendRequestAsync(MsgIds.SET_SPATIAL_AUDIO, payload);
+    }
+
+    internal static byte[] BuildSpatialAudioPayload(Models model, bool spatialAudio360, bool headTracking)
+    {
+        var effectiveHeadTracking = spatialAudio360 && headTracking;
+        return model >= Models.Buds4
+            ? SpatialSensorManager.CreateSpatialAudioPayload(spatialAudio360, effectiveHeadTracking)
+            : [(byte)(spatialAudio360 ? 1 : 0)];
     }
 
     private static readonly string[] VoiceLocales =
@@ -127,6 +159,8 @@ public partial class AdvancedPageViewModel : MainPageViewModelBase
     [Reactive] private bool _isSidetoneEnabled;
     [Reactive] private bool _isCallpathControlEnabled;
     [Reactive] private bool _isExtraClearCallEnabled;
+    [Reactive] private bool _isSpatialAudioEnabled;
+    [Reactive] private bool _isSpatialAudioHeadTrackingEnabled;
     [Reactive] private bool _isAdjustSoundSyncEnabled;
 
     public override string TitleKey => Keys.MainpageAdvanced;

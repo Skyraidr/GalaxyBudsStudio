@@ -44,6 +44,8 @@ public sealed record MicStudioAudioEndpoint(
     bool IsVirtualCable,
     bool SysFxEnabled)
 {
+    public string DisplayLabel => ToString();
+
     public override string ToString()
     {
         var tags = string.Empty;
