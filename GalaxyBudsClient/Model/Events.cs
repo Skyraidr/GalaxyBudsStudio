@@ -52,6 +52,8 @@ public enum Event
     Pause,
     [LocalizableDescription(Keys.EventConnect)]
     Connect,
+    [LocalizableDescription(Keys.EventPreWarmMicStudio)]
+    PreWarmMicStudio,
             
     /* INTERNAL */
     [IgnoreDataMember]

@@ -38,6 +38,10 @@ Inherited from upstream `GalaxyBudsClient` (`*.csproj` NuGet package references)
   - License: MIT OR Apache-2.0
   - Copyright: Microsoft Corporation
   - URL: https://crates.io/crates/windows
+- **`jni` v0.21.1** (Zero-allocation Android JNI bindings for `libbuds_mic_dsp.so`; `android-jni` feature only)
+  - License: MIT OR Apache-2.0
+  - Copyright: jni-rs contributors
+  - URL: https://crates.io/crates/jni
 
 ## Neural Model Weights
 *No model weights are bundled in Git (except RNNoise weights compiled inside `nnnoiseless` BSD-3-Clause).*
@@ -45,6 +49,18 @@ Inherited from upstream `GalaxyBudsClient` (`*.csproj` NuGet package references)
 - DeepFilterNet3_ll — optional user-fetched runtime download (`feature = "dfn3"`, `buds_dsp_load_dfn3_model`) with explicit license prompt (never committed to git)
 
 ## Android Native & Shizuku Libraries (`android-shizuku-audio`)
-*Phase 1 skeleton — no Shizuku AAR dependencies linked yet.*
-Planned Phase 4 dependencies to be documented with exact versions upon addition:
-- Shizuku API (`dev.rikka.shizuku:api`, `dev.rikka.shizuku:provider`, Apache-2.0)
+- **Shizuku API (`dev.rikka.shizuku:api`, `dev.rikka.shizuku:provider`, `dev.rikka.shizuku:aidl`, `dev.rikka.shizuku:shared`) v13.1.5**
+  - License: Apache-2.0
+  - Copyright: RikkaApps & contributors
+  - URL: https://github.com/RikkaApps/Shizuku-API
+- **Kotlin Standard Library (`org.jetbrains.kotlin:kotlin-stdlib`) v2.1.20**
+  - License: Apache-2.0
+  - Copyright: JetBrains s.r.o. and Kotlin Programming Language contributors
+  - URL: https://kotlinlang.org
+- **JetBrains Java Annotations (`org.jetbrains:annotations`) v13.0**
+  - License: Apache-2.0
+  - Copyright: JetBrains s.r.o.
+  - URL: https://github.com/JetBrains/java-annotations
+- **JUnit (`junit:junit`) v4.13.2** *(JVM unit tests only; never packaged in release APKs)*
+  - License: Eclipse Public License 1.0 (test-only)
+  - URL: https://junit.org/junit4/

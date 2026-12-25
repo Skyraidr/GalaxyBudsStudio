@@ -33,15 +33,29 @@ public sealed record NoiseControlChoice(NoiseControlModes Mode, string Label)
     public override string ToString() => Label;
 }
 
+public sealed record AndroidRoutingModeChoice(AndroidMicRoutingMode Mode, string Label)
+{
+    public override string ToString() => Label;
+}
+
+public sealed record AndroidA2dpCodecChoice(int CodecType, string Label)
+{
+    public override string ToString() => Label;
+}
+
 public static class MicStudioConverters
 {
     public static readonly IValueConverter StartStopText =
         new FuncValueConverter<bool, string>(running => running ? "Stop Mic Studio" : "Start Mic Studio");
+
+    public static readonly IValueConverter RecordStopText =
+        new FuncValueConverter<bool, string>(recording => recording ? "Stop Recording" : "Record Voice Memo");
 }
 
 public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfileActionTarget, IDisposable
 {
     private readonly IMicStudioAudioHost _audioHost;
+    private readonly IAndroidMicStudioHost? _androidHost;
     private readonly IAppProfileWatcher _profileWatcher;
     private readonly AppProfileCoordinator _profileCoordinator;
     private readonly MicStudioSettings _settings;
@@ -71,6 +85,7 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
         bool subscribeBluetooth = false)
     {
         _audioHost = audioHost;
+        _androidHost = audioHost as IAndroidMicStudioHost;
         _profileWatcher = profileWatcher;
         _settings = settings;
         _rules = rules;
@@ -103,6 +118,8 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
         if (subscribeBluetooth)
         {
             BluetoothImpl.Instance.Connected += OnBudsConnected;
+            BluetoothImpl.Instance.BluetoothError += (_, ex) => UpdateSppContentionFromError(ex.ErrorMessage ?? ex.Message);
+            BluetoothImpl.Instance.Connected += (_, _) => IsSppContentionWarningActive = false;
         }
 
         if (_profileWatcher.IsSupported)
@@ -119,6 +136,7 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
             _telemetryTimer.Tick += (_, _) => PollTelemetryAndStatus();
         }
 
+        RefreshAndroidCapabilities();
         RefreshEndpoints();
     }
 
@@ -129,7 +147,27 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
     public override bool ShowsInFooter => false;
 
     public bool IsHostSupported => _audioHost.IsSupported;
+    public bool IsAndroidHost => _androidHost != null;
+    public bool IsDesktopHost => _androidHost == null;
+    public bool ShowDesktopNoVirtualCableBanner => IsDesktopHost && !HasVirtualCableDetected;
     public bool IsProfileWatcherSupported => _profileWatcher.IsSupported;
+
+    public ObservableCollection<AndroidRoutingModeChoice> AndroidRoutingModeChoices { get; } =
+    [
+        new(AndroidMicRoutingMode.Tier0Local, "Tier 0 — Local Mic Studio (No Shizuku, API 24+)"),
+        new(AndroidMicRoutingMode.Tier1NonCallHybrid, "Tier 1 — Shizuku Non-Call Hybrid Boost (Default, API 33+)")
+    ];
+
+    public ObservableCollection<AndroidA2dpCodecChoice> AndroidA2dpCodecChoices { get; } =
+    [
+        new(-1, "Auto / Device Default"),
+        new(0, "SBC"),
+        new(1, "AAC"),
+        new(2, "aptX"),
+        new(3, "aptX HD"),
+        new(4, "LDAC"),
+        new(5, "LC3 (LE Audio)")
+    ];
 
     public ObservableCollection<MicStudioAudioEndpoint> CaptureEndpoints { get; } = [];
     public ObservableCollection<MicStudioAudioEndpoint> RenderEndpoints { get; } = [];
@@ -217,10 +255,11 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
     public override void OnNavigatedTo()
     {
         base.OnNavigatedTo();
+        RefreshAndroidCapabilities();
         RefreshEndpoints();
         _telemetryTimer?.Start();
 
-        if (IsHostSupported && !HasVirtualCableDetected && !_wizardAutoPrompted)
+        if (IsDesktopHost && IsHostSupported && !HasVirtualCableDetected && !_wizardAutoPrompted)
         {
             _wizardAutoPrompted = true;
             Dispatcher.UIThread.Post(async () => await OpenVirtualCableWizardAsync());
@@ -280,8 +319,157 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
         _settings.MonitorDeviceId = SelectedMonitorEndpoint?.Id;
 
         HasVirtualCableDetected = scan.RenderEndpoints.Any(e => e.IsVirtualCable);
-        IsDefaultRenderHijackedByVirtualCable = scan.DefaultRenderIsVirtualCable;
-        IsSysFxDoubleDenoiseWarningActive = SelectedCaptureEndpoint?.SysFxEnabled == true;
+        this.RaisePropertyChanged(nameof(ShowDesktopNoVirtualCableBanner));
+        IsDefaultRenderHijackedByVirtualCable = IsDesktopHost && scan.DefaultRenderIsVirtualCable;
+        IsSysFxDoubleDenoiseWarningActive = IsDesktopHost && SelectedCaptureEndpoint?.SysFxEnabled == true;
+    }
+
+    // -------------------------------------------------------------------------
+    // Android Tier 0 / Tier 1 Shizuku, Pre-Warm, Local Recorder & A2DP Controls
+    // -------------------------------------------------------------------------
+
+    public static string FormatAndroidOnDemandState(AndroidOnDemandState state) => state switch
+    {
+        AndroidOnDemandState.PreWarming => "Pre-Warming Bluetooth Link...",
+        AndroidOnDemandState.ActiveCapture => "Active Capture",
+        AndroidOnDemandState.GracePeriod => "Grace Period (Holding BT Link)",
+        AndroidOnDemandState.CellularHandoff => "Cellular Call Handoff (SM-R640 Hardware)",
+        _ => "Idle — Media Protected"
+    };
+
+    public static string FormatShizukuState(AndroidShizukuState state, bool supported) => !supported
+        ? "Unavailable (Requires Android 13+ / API 33)"
+        : state switch
+        {
+            AndroidShizukuState.Ready => "Shizuku Ready (UID 2000)",
+            AndroidShizukuState.PermissionDenied => "Permission Needed — Tap 'Grant Shizuku'",
+            AndroidShizukuState.NotRunning => "Shizuku Installed, Not Running (Start via Wireless Debugging)",
+            _ => "Shizuku Not Installed (Tier 0 Local Mic Studio Ready)"
+        };
+
+    public static bool DetectSppContentionMessage(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return false;
+        return message.Contains("official manager", StringComparison.OrdinalIgnoreCase)
+               || message.Contains("Wearable", StringComparison.OrdinalIgnoreCase)
+               || message.Contains("in use", StringComparison.OrdinalIgnoreCase)
+               || message.Contains("busy", StringComparison.OrdinalIgnoreCase)
+               || message.Contains("socket", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal void UpdateSppContentionFromError(string? message)
+    {
+        if (!IsAndroidHost) return;
+        IsSppContentionWarningActive = DetectSppContentionMessage(message);
+    }
+
+    public void RefreshAndroidCapabilities()
+    {
+        if (_androidHost == null)
+            return;
+
+        var caps = _androidHost.GetCapabilities();
+        AndroidApiLevelLabel = caps.SdkInt > 0 ? $"Android API {caps.SdkInt} ({caps.Manufacturer})" : "Android";
+        SupportsShizukuAudioPolicy = caps.SupportsShizukuAudioPolicy;
+        SupportsA2dpCodecRestorer = caps.SupportsA2dpCodecRestorer;
+        SupportsAuracastSettings = caps.SupportsAuracastSettings;
+        IsShizukuReady = caps.SupportsShizukuAudioPolicy && caps.ShizukuState == AndroidShizukuState.Ready;
+        CanRequestShizukuPermission = caps.SupportsShizukuAudioPolicy &&
+                                      caps.ShizukuState == AndroidShizukuState.PermissionDenied;
+        ShizukuStatusLabel = FormatShizukuState(caps.ShizukuState, caps.SupportsShizukuAudioPolicy);
+        AndroidOemHintText = caps.OemHint;
+
+        PushAndroidRoutingConfig();
+    }
+
+    public AndroidMicRoutingMode ResolveEffectiveAndroidRoutingMode()
+    {
+        if (!SupportsShizukuAudioPolicy || !IsShizukuReady)
+            return AndroidMicRoutingMode.Tier0Local;
+
+        if (AndroidExperimentalVoipMode)
+            return AndroidMicRoutingMode.Tier1VoipExperimental;
+
+        if (SelectedAndroidRoutingMode?.Mode == AndroidMicRoutingMode.Tier0Local)
+            return AndroidMicRoutingMode.Tier0Local;
+
+        return AndroidExperimentalRawLeAudio
+            ? AndroidMicRoutingMode.Tier1NonCallRawLe
+            : AndroidMicRoutingMode.Tier1NonCallHybrid;
+    }
+
+    private void PushAndroidRoutingConfig()
+    {
+        if (_androidHost == null) return;
+        _androidHost.ConfigureAndroidRouting(
+            ResolveEffectiveAndroidRoutingMode(),
+            AndroidForceClassicSco,
+            Math.Clamp(AndroidGracePeriodSec, 5, 30),
+            MonitorEnabled);
+    }
+
+    public void RequestShizukuPermission()
+    {
+        _androidHost?.RequestShizukuPermission();
+        RefreshAndroidCapabilities();
+    }
+
+    public void OpenShizukuApp() => _androidHost?.OpenShizukuAppOrGuide();
+
+    public void OpenAuracastSettings() => _androidHost?.OpenAuracastSettings();
+
+    public async Task TriggerPreWarmAsync()
+    {
+        if (_androidHost == null) return;
+        PushAndroidRoutingConfig();
+        PushParamsToHost();
+        var ok = await _androidHost.PreWarmAsync(15);
+        if (ok)
+        {
+            AndroidOnDemandStateLabel = FormatAndroidOnDemandState(AndroidOnDemandState.PreWarming);
+            _telemetryTimer?.Start();
+        }
+    }
+
+    public void ToggleLocalRecording()
+    {
+        if (_androidHost == null) return;
+        if (IsLocalRecordingActive)
+        {
+            var path = _androidHost.StopLocalRecording(exportM4a: true);
+            IsLocalRecordingActive = false;
+            LastRecordedPathLabel = string.IsNullOrWhiteSpace(path)
+                ? "No recording saved"
+                : $"Saved: {System.IO.Path.GetFileName(path)}";
+            HasLocalRecording = !string.IsNullOrWhiteSpace(path);
+        }
+        else
+        {
+            PushAndroidRoutingConfig();
+            PushParamsToHost();
+            var path = _androidHost.StartLocalRecording();
+            IsLocalRecordingActive = !string.IsNullOrWhiteSpace(path);
+            if (IsLocalRecordingActive)
+            {
+                LastRecordedPathLabel = "Recording denoised Buds audio...";
+                _telemetryTimer?.Start();
+            }
+        }
+    }
+
+    public void PlayLastLocalRecording() => _androidHost?.PlayLastRecording();
+
+    public void ShareLastLocalRecording(bool preferM4a) => _androidHost?.ShareLastRecording(preferM4a);
+
+    public void ApplyA2dpCodecPreference()
+    {
+        if (_androidHost == null) return;
+        var codec = SelectedA2dpCodec?.CodecType ?? -1;
+        if (codec >= 0)
+        {
+            _androidHost.ApplyA2dpCodecPreference(codec, _settings.AndroidA2dpPreferredSampleRate, _settings.AndroidA2dpPreferredBitsPerSample);
+        }
+        PollTelemetryAndStatus();
     }
 
     /// <summary>
@@ -347,6 +535,11 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
             ApplyGtcrnModelPath(GtcrnModelPath);
         }
 
+        if (_androidHost != null)
+        {
+            PushAndroidRoutingConfig();
+        }
+
         var monitorCandidate = MonitorEnabled ? SelectedMonitorEndpoint : null;
         var monitorId = monitorCandidate != null
                         && !monitorCandidate.IsVirtualCable
@@ -403,7 +596,11 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
 
     public void PollTelemetryAndStatus()
     {
-        if (_audioHost.TryGetStatus(out var status))
+        if (_androidHost != null && _androidHost.TryGetAndroidStatus(out var androidStatus))
+        {
+            ApplyAndroidStatus(androidStatus);
+        }
+        else if (_audioHost.TryGetStatus(out var status))
         {
             ApplyEngineStatus(status);
         }
@@ -412,6 +609,36 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
         {
             ApplyTelemetrySnapshot(tel);
         }
+    }
+
+    internal void ApplyAndroidStatus(AndroidMicStudioStatus st)
+    {
+        IsEngineRunning = st.CaptureActive || st.PolicyRegistered || st.RoutingState == AndroidOnDemandState.PreWarming;
+        EngineStateLabel = st.CellularHandoffActive
+            ? "Cellular Call Handoff (SM-R640)"
+            : st.PolicyRegistered
+                ? "Shizuku Virtual Mic Armed"
+                : st.CaptureActive
+                    ? "Local Mic Studio Active"
+                    : "Stopped";
+        AndroidOnDemandStateLabel = FormatAndroidOnDemandState(st.RoutingState);
+        IsAndroidClientSilencedWarning = st.ClientSilenced;
+        IsAndroidCellularHandoffActive = st.CellularHandoffActive;
+        IsAndroidPcmVerified = st.PcmVerified;
+        IsLocalRecordingActive = st.LocalRecordingActive;
+        if (!string.IsNullOrWhiteSpace(st.LastRecordedPath))
+        {
+            HasLocalRecording = true;
+            LastRecordedPathLabel = $"Last clip: {System.IO.Path.GetFileName(st.LastRecordedPath)}";
+        }
+        if (!string.IsNullOrWhiteSpace(st.A2dpCodecSummary))
+        {
+            A2dpCodecSummaryLabel = st.A2dpCodecSummary;
+        }
+        BtProfileHudLabel = FormatBtProfileHud(st.BtProfileKind, st.ActiveSampleRateHz);
+        var requestedNonRnnoise = (SelectedTierOption?.Index ?? 0) != 0;
+        IsFallbackToRnnoiseBannerVisible = st.FallbackToRnnoise ||
+                                           (requestedNonRnnoise && st.ActiveTier == MicStudioEngineTier.Rnnoise);
     }
 
     internal void ApplyEngineStatus(MicStudioEngineStatus status)
@@ -632,6 +859,18 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
             AutoProfilesEnabled = _settings.AutoProfilesEnabled;
             NewRuleNoiseControl = NoiseControlChoices[1]; // ANC default
             SuppressionReadout = FormatSuppressionReadout(SuppressionStrengthPercent);
+
+            SelectedAndroidRoutingMode = AndroidRoutingModeChoices
+                .FirstOrDefault(x => (int)x.Mode == _settings.AndroidRoutingMode)
+                ?? AndroidRoutingModeChoices[1];
+            AndroidForceClassicSco = _settings.AndroidForceClassicSco;
+            AndroidGracePeriodSec = Math.Clamp(_settings.AndroidGracePeriodSec, 5, 30);
+            AndroidExperimentalRawLeAudio = _settings.AndroidExperimentalRawLeAudio;
+            AndroidExperimentalVoipMode = _settings.AndroidExperimentalVoipMode;
+            SelectedA2dpCodec = AndroidA2dpCodecChoices
+                .FirstOrDefault(x => x.CodecType == _settings.AndroidA2dpPreferredCodec)
+                ?? AndroidA2dpCodecChoices[0];
+            AndroidAbsoluteVolumeEnabled = _settings.AndroidAbsoluteVolumeEnabled;
         }
         finally
         {
@@ -750,6 +989,33 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
             case nameof(AutoProfilesEnabled):
                 _settings.AutoProfilesEnabled = AutoProfilesEnabled;
                 break;
+            case nameof(SelectedAndroidRoutingMode):
+                _settings.AndroidRoutingMode = (int)(SelectedAndroidRoutingMode?.Mode ?? AndroidMicRoutingMode.Tier0Local);
+                PushAndroidRoutingConfig();
+                break;
+            case nameof(AndroidForceClassicSco):
+                _settings.AndroidForceClassicSco = AndroidForceClassicSco;
+                PushAndroidRoutingConfig();
+                break;
+            case nameof(AndroidGracePeriodSec):
+                _settings.AndroidGracePeriodSec = Math.Clamp(AndroidGracePeriodSec, 5, 30);
+                PushAndroidRoutingConfig();
+                break;
+            case nameof(AndroidExperimentalRawLeAudio):
+                _settings.AndroidExperimentalRawLeAudio = AndroidExperimentalRawLeAudio;
+                PushAndroidRoutingConfig();
+                break;
+            case nameof(AndroidExperimentalVoipMode):
+                _settings.AndroidExperimentalVoipMode = AndroidExperimentalVoipMode;
+                PushAndroidRoutingConfig();
+                break;
+            case nameof(SelectedA2dpCodec):
+                _settings.AndroidA2dpPreferredCodec = SelectedA2dpCodec?.CodecType ?? -1;
+                break;
+            case nameof(AndroidAbsoluteVolumeEnabled):
+                _settings.AndroidAbsoluteVolumeEnabled = AndroidAbsoluteVolumeEnabled;
+                _androidHost?.SetAbsoluteVolumeEnabled(AndroidAbsoluteVolumeEnabled);
+                break;
         }
     }
 
@@ -862,4 +1128,30 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
     [Reactive] private bool _newRuleApplyEqualizer;
     [Reactive] private int _newRuleEqPreset = 2;
     [Reactive] private double _newRuleMicStrengthPercent = 65.0;
+
+    // Android Capability, Routing, On-Demand, Local Recorder & A2DP Properties
+    [Reactive] private string _androidApiLevelLabel = "Android";
+    [Reactive] private string _shizukuStatusLabel = "Checking Shizuku...";
+    [Reactive] private string _androidOemHintText = string.Empty;
+    [Reactive] private bool _supportsShizukuAudioPolicy;
+    [Reactive] private bool _supportsA2dpCodecRestorer;
+    [Reactive] private bool _supportsAuracastSettings;
+    [Reactive] private bool _isShizukuReady;
+    [Reactive] private bool _canRequestShizukuPermission;
+    [Reactive] private bool _isSppContentionWarningActive;
+    [Reactive] private AndroidRoutingModeChoice? _selectedAndroidRoutingMode;
+    [Reactive] private bool _androidExperimentalRawLeAudio;
+    [Reactive] private bool _androidExperimentalVoipMode;
+    [Reactive] private bool _androidForceClassicSco;
+    [Reactive] private int _androidGracePeriodSec = 12;
+    [Reactive] private string _androidOnDemandStateLabel = "Idle — Media Protected";
+    [Reactive] private bool _isAndroidClientSilencedWarning;
+    [Reactive] private bool _isAndroidCellularHandoffActive;
+    [Reactive] private bool _isAndroidPcmVerified;
+    [Reactive] private bool _isLocalRecordingActive;
+    [Reactive] private bool _hasLocalRecording;
+    [Reactive] private string _lastRecordedPathLabel = "No voice memo recorded yet";
+    [Reactive] private string _a2dpCodecSummaryLabel = "A2DP codec status pending...";
+    [Reactive] private AndroidA2dpCodecChoice? _selectedA2dpCodec;
+    [Reactive] private bool _androidAbsoluteVolumeEnabled = true;
 }

@@ -74,4 +74,28 @@ public partial class MicStudioPage : UserControl
         if (sender is Button { Tag: AppProfileRule rule })
             Vm?.RemoveRule(rule);
     }
+
+    private async void OnPreWarmClicked(object? sender, RoutedEventArgs e)
+    {
+        if (Vm != null)
+            await Vm.TriggerPreWarmAsync();
+    }
+
+    private void OnGrantShizukuClicked(object? sender, RoutedEventArgs e) => Vm?.RequestShizukuPermission();
+
+    private void OnOpenShizukuClicked(object? sender, RoutedEventArgs e) => Vm?.OpenShizukuApp();
+
+    private void OnRefreshAndroidCapsClicked(object? sender, RoutedEventArgs e) => Vm?.RefreshAndroidCapabilities();
+
+    private void OnToggleLocalRecordingClicked(object? sender, RoutedEventArgs e) => Vm?.ToggleLocalRecording();
+
+    private void OnPlayLocalRecordingClicked(object? sender, RoutedEventArgs e) => Vm?.PlayLastLocalRecording();
+
+    private void OnShareM4aClicked(object? sender, RoutedEventArgs e) => Vm?.ShareLastLocalRecording(preferM4a: true);
+
+    private void OnShareWavClicked(object? sender, RoutedEventArgs e) => Vm?.ShareLastLocalRecording(preferM4a: false);
+
+    private void OnApplyA2dpCodecClicked(object? sender, RoutedEventArgs e) => Vm?.ApplyA2dpCodecPreference();
+
+    private void OnOpenAuracastClicked(object? sender, RoutedEventArgs e) => Vm?.OpenAuracastSettings();
 }

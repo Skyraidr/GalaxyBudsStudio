@@ -34,7 +34,7 @@
                           Message="Windows default speakers are currently set to a virtual cable (e.g. CABLE Input). Restore your normal headphones or speakers in Windows Sound Settings so you can hear system audio." />
 
             <ui:FAInfoBar IsClosable="False"
-                          IsOpen="{Binding !HasVirtualCableDetected}"
+                          IsOpen="{Binding ShowDesktopNoVirtualCableBanner}"
                           Severity="Informational"
                           Title="No Virtual Audio Cable Detected"
                           Message="Install VB-Cable (external freeware) to expose Mic Studio as a virtual microphone in Discord, Teams, and Zoom.">
@@ -42,6 +42,25 @@
                     <Button Content="Setup Wizard" Click="OnOpenWizardClicked" />
                 </ui:FAInfoBar.ActionButton>
             </ui:FAInfoBar>
+
+            <!-- Android SPP Contention & Cellular Handoff Banners -->
+            <ui:FAInfoBar IsClosable="True"
+                          IsOpen="{Binding IsSppContentionWarningActive}"
+                          Severity="Warning"
+                          Title="Bluetooth SPP Socket Busy (Samsung Wearable / One UI Contention)"
+                          Message="Another app (such as Galaxy Wearable or Samsung One UI native Buds Settings) is holding the RFCOMM socket. Force-stop or close the official Buds app so Galaxy Buds Studio can connect." />
+
+            <ui:FAInfoBar IsClosable="False"
+                          IsOpen="{Binding IsAndroidCellularHandoffActive}"
+                          Severity="Informational"
+                          Title="Cellular Call Active — Handed Off to Galaxy Buds Hardware"
+                          Message="Virtual mic routing is automatically suspended during SIM calls so your Buds 4 Pro Super Clear Call hardware handles cellular voice cleanly." />
+
+            <ui:FAInfoBar IsClosable="False"
+                          IsOpen="{Binding IsAndroidClientSilencedWarning}"
+                          Severity="Warning"
+                          Title="Experimental VoIP Capture Silenced by Android"
+                          Message="Android's privacy-sensitive mic concurrency silenced raw BT capture while a VoIP app is active. Disable in-app Krisp/WebRTC Noise Suppression or switch back to Non-Call / Tier 0 mode." />
 
             <!-- Live Bluetooth Profile, Latency & Hot-Swap Status Strip -->
             <Border CornerRadius="8" Padding="14" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
@@ -75,8 +94,9 @@
                                 Margin="0,0,8,4">
                             <TextBlock Text="{Binding IsEngineRunning, Converter={x:Static pages:MicStudioConverters.StartStopText}}" />
                         </Button>
-                        <Button Content="Re-scan Devices" Click="OnRefreshEndpointsClicked" Margin="0,0,8,4" />
-                        <Button Content="VB-Cable Setup Wizard" Click="OnOpenWizardClicked" Margin="0,0,8,4" />
+                        <Button Content="Re-scan Devices" IsVisible="{Binding IsDesktopHost}" Click="OnRefreshEndpointsClicked" Margin="0,0,8,4" />
+                        <Button Content="VB-Cable Setup Wizard" IsVisible="{Binding IsDesktopHost}" Click="OnOpenWizardClicked" Margin="0,0,8,4" />
+                        <Button Content="Pre-Warm Now (15 s)" IsVisible="{Binding IsAndroidHost}" Click="OnPreWarmClicked" Margin="0,0,8,4" />
                         <Border CornerRadius="4" Padding="8,4" Background="{DynamicResource ControlFillColorSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,0,4">
                             <TextBlock Text="{Binding ActiveAutoProfileLabel}" FontSize="12" />
                         </Border>
@@ -84,8 +104,100 @@
                 </Grid>
             </Border>
 
-            <!-- Master Routing Card -->
-            <controls:SettingsGroup>
+            <!-- Android Capability, Shizuku, On-Demand Media Protection & Local Recorder Cards -->
+            <StackPanel Spacing="10" IsVisible="{Binding IsAndroidHost}">
+                <Border CornerRadius="8" Padding="14" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
+                    <StackPanel Spacing="8">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <StackPanel Spacing="2">
+                                <TextBlock Text="{Binding AndroidApiLevelLabel}" FontWeight="SemiBold" />
+                                <TextBlock Text="{Binding ShizukuStatusLabel}" FontSize="12" Opacity="0.85" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <Border Grid.Column="1" CornerRadius="4" Padding="8,4" VerticalAlignment="Top"
+                                    Background="{DynamicResource ControlFillColorSecondaryBrush}">
+                                <TextBlock Text="{Binding AndroidOnDemandStateLabel}" FontSize="12" FontWeight="SemiBold" />
+                            </Border>
+                        </Grid>
+                        <TextBlock Text="{Binding AndroidOemHintText}" FontSize="11" Opacity="0.75" TextWrapping="Wrap" />
+                        <WrapPanel Orientation="Horizontal">
+                            <Button Content="Grant Shizuku Permission"
+                                    IsVisible="{Binding CanRequestShizukuPermission}"
+                                    Click="OnGrantShizukuClicked"
+                                    Margin="0,0,8,4" />
+                            <Button Content="Open Shizuku / Setup Guide"
+                                    IsVisible="{Binding SupportsShizukuAudioPolicy}"
+                                    Click="OnOpenShizukuClicked"
+                                    Margin="0,0,8,4" />
+                            <Button Content="Refresh Status"
+                                    Click="OnRefreshAndroidCapsClicked"
+                                    Margin="0,0,0,4" />
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+                <controls:SettingsGroup>
+                    <controls:SettingsComboBoxItem
+                        Content="Android Routing Mode"
+                        Description="Tier 0 works without Shizuku on Android 7–17; Tier 1 adds rootless system-wide virtual mic on Android 13+"
+                        Symbol="PlugConnected"
+                        ComboBoxMaxWidth="360"
+                        ItemsSource="{Binding AndroidRoutingModeChoices}"
+                        DisplayMemberBinding="{Binding Label}"
+                        SelectedValue="{Binding SelectedAndroidRoutingMode}" />
+
+                    <controls:SettingsSwitchItem
+                        Content="Experimental Raw LE Audio Capture"
+                        Description="Captures via AudioSource.MIC + TYPE_BLE_HEADSET instead of Hybrid Boost Super Clear Call (Android 13+ Shizuku)"
+                        Symbol="Bluetooth"
+                        IsEnabled="{Binding IsShizukuReady}"
+                        IsChecked="{Binding AndroidExperimentalRawLeAudio}" />
+
+                    <controls:SettingsSwitchItem
+                        Content="Experimental VoIP Virtual Mic Mode"
+                        Description="Intercepts VOICE_COMMUNICATION for Discord/WhatsApp/Teams/Zoom. Disable in-app Krisp/WebRTC NS."
+                        Symbol="CallConnecting"
+                        IsEnabled="{Binding IsShizukuReady}"
+                        IsChecked="{Binding AndroidExperimentalVoipMode}" />
+
+                    <controls:SettingsSwitchItem
+                        Content="Force Classic SCO Fallback"
+                        Description="Workaround for Android 17 LE Audio microphone dropouts; prefers 16 kHz HFP SCO"
+                        Symbol="Headphones"
+                        IsChecked="{Binding AndroidForceClassicSco}" />
+
+                    <Border Padding="14,10">
+                        <StackPanel Spacing="4">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="On-Demand Idle Grace Period (Media Protection)" FontWeight="SemiBold" />
+                                <TextBlock Grid.Column="1" Text="{Binding AndroidGracePeriodSec, StringFormat='{}{0} s'}" FontWeight="SemiBold" />
+                            </Grid>
+                            <Slider Minimum="5" Maximum="30" TickFrequency="1" IsSnapToTickEnabled="True"
+                                    Value="{Binding AndroidGracePeriodSec}" />
+                            <TextBlock FontSize="11" Opacity="0.7" TextWrapping="Wrap"
+                                       Text="Holds the Bluetooth link briefly between back-to-back voice prompts (e.g. Gemini), then releases back to high-res A2DP/SSC media." />
+                        </StackPanel>
+                    </Border>
+                </controls:SettingsGroup>
+
+                <!-- Tier 0 Local Voice Memo Recorder & Share-Sheet Exporter -->
+                <Border CornerRadius="8" Padding="14" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="Tier 0 Local Mic Studio Recorder &amp; Exporter (No Shizuku Required)" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding LastRecordedPathLabel}" FontSize="12" Opacity="0.8" TextWrapping="Wrap" />
+                        <WrapPanel Orientation="Horizontal">
+                            <Button Classes="accent" Click="OnToggleLocalRecordingClicked" Margin="0,0,8,4">
+                                <TextBlock Text="{Binding IsLocalRecordingActive, Converter={x:Static pages:MicStudioConverters.RecordStopText}}" />
+                            </Button>
+                            <Button Content="Play Last Clip" IsEnabled="{Binding HasLocalRecording}" Click="OnPlayLocalRecordingClicked" Margin="0,0,8,4" />
+                            <Button Content="Share M4A" IsEnabled="{Binding HasLocalRecording}" Click="OnShareM4aClicked" Margin="0,0,8,4" />
+                            <Button Content="Share WAV" IsEnabled="{Binding HasLocalRecording}" Click="OnShareWavClicked" Margin="0,0,0,4" />
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
+            <!-- Master Routing Card (Desktop Windows WASAPI) -->
+            <controls:SettingsGroup IsVisible="{Binding IsDesktopHost}">
                 <controls:SettingsSwitchItem
                     Content="Auto-Start Mic Studio on Galaxy Buds Connect"
                     Description="Automatically start WASAPI routing when your Galaxy Buds connect over Bluetooth"
@@ -312,8 +424,37 @@
                 </Border>
             </controls:SettingsGroup>
 
+            <!-- Android A2DP Codec Restorer & Android 17 Auracast Panel -->
+            <controls:SettingsGroup IsVisible="{Binding SupportsA2dpCodecRestorer}">
+                <Border Padding="14,10">
+                    <StackPanel Spacing="8">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Text="A2DP Codec &amp; Sample-Rate Restorer (API 33+)" FontWeight="SemiBold" />
+                            <TextBlock Grid.Column="1" Text="{Binding A2dpCodecSummaryLabel}" FontSize="12" Opacity="0.85" />
+                        </Grid>
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <ComboBox Grid.Column="0" HorizontalAlignment="Stretch"
+                                      ItemsSource="{Binding AndroidA2dpCodecChoices}"
+                                      DisplayMemberBinding="{Binding Label}"
+                                      SelectedItem="{Binding SelectedA2dpCodec}" />
+                            <Button Grid.Column="1" Content="Apply Codec" Click="OnApplyA2dpCodecClicked" />
+                        </Grid>
+                        <Button Content="Open Android 17 Auracast / Audio Sharing Settings"
+                                IsVisible="{Binding SupportsAuracastSettings}"
+                                Click="OnOpenAuracastClicked" />
+                    </StackPanel>
+                </Border>
+
+                <controls:SettingsSwitchItem
+                    Content="Bluetooth Absolute Volume (Shizuku Elevated)"
+                    Description="Controls system Bluetooth absolute volume synchronization when Shizuku is active"
+                    Symbol="Speaker2"
+                    IsEnabled="{Binding IsShizukuReady}"
+                    IsChecked="{Binding AndroidAbsoluteVolumeEnabled}" />
+            </controls:SettingsGroup>
+
             <!-- Windows Per-App Auto-Profiles Panel -->
-            <controls:SettingsGroup>
+            <controls:SettingsGroup IsVisible="{Binding IsProfileWatcherSupported}">
                 <controls:SettingsSwitchItem
                     Content="Windows Per-App Auto-Profiles"
                     Description="Monitors foreground apps (SetWinEventHook) and background mic sessions (IAudioSessionManager2) to switch ANC, optional EQ, and Mic Studio automatically"

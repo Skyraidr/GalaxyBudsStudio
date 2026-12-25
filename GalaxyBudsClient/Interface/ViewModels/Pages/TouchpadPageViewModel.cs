@@ -187,8 +187,9 @@ public partial class TouchpadPageViewModel : MainPageViewModelBase
                     RightAction = RightAction
                 });
                 
-                // Custom actions are only available on desktop
-                if (!PlatformUtils.IsDesktop && (LeftAction == TouchOptions.OtherL || RightAction == TouchOptions.OtherR))
+                // Custom actions are available on Desktop and Android (Event-only on Android)
+                if (!IsCustomTouchActionsSupported(PlatformUtils.IsDesktop, PlatformUtils.IsAndroid) &&
+                    (LeftAction == TouchOptions.OtherL || RightAction == TouchOptions.OtherR))
                 {
                     _ = new MessageBox
                     {
@@ -276,9 +277,10 @@ public partial class TouchpadPageViewModel : MainPageViewModelBase
         LeftControlCycleModeLabel = BluetoothImpl.Instance.DeviceSpec.Supports(Features.NoiseControlModeDualSide) ? 
             Strings.TouchpadNoiseControlModeL : Strings.TouchpadNoiseControlMode;
 
-        // Custom actions are only available on desktop
-        IsLeftCustomActionEditable = PlatformUtils.IsDesktop && LeftAction == TouchOptions.OtherL;
-        IsRightCustomActionEditable = PlatformUtils.IsDesktop && RightAction == TouchOptions.OtherR;
+        // Custom actions are available on Desktop and Android (CustomActions.Event on Android)
+        var customSupported = IsCustomTouchActionsSupported(PlatformUtils.IsDesktop, PlatformUtils.IsAndroid);
+        IsLeftCustomActionEditable = customSupported && LeftAction == TouchOptions.OtherL;
+        IsRightCustomActionEditable = customSupported && RightAction == TouchOptions.OtherR;
 
         LeftActionDescription = IsLeftCustomActionEditable
             ? ActionAsString(Settings.Data.CustomActionLeft)
@@ -323,6 +325,9 @@ public partial class TouchpadPageViewModel : MainPageViewModelBase
     public string HoldGestureDescription => BluetoothImpl.Instance.DeviceSpec.Supports(Features.TouchHoldVolume)
         ? Strings.TouchoptionVolume
         : Strings.TouchpadGestureHoldDesc;
+
+    internal static bool IsCustomTouchActionsSupported(bool isDesktop, bool isAndroid) =>
+        isDesktop || isAndroid;
 
     private bool _syncingSettings;
     [Reactive] private IEnumerable<TouchOptions>? _leftActions;

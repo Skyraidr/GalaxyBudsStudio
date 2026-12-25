@@ -48,8 +48,21 @@ public partial class TouchActionEditorDialogViewModel : ViewModelBase
     [Reactive] private bool _isHotkeyParameterEditable;
         
     public IEnumerable<CustomActions> ActionModeSource =>
-        CustomActionsExtensions.GetValues()
-            .Where(x => x != CustomActions.TriggerHotkey || PlatformUtils.SupportsHotkeysBroadcast);
+        FilterActionModes(PlatformUtils.IsDesktop, PlatformUtils.IsAndroid, PlatformUtils.SupportsHotkeysBroadcast);
+
+    internal static IEnumerable<CustomActions> FilterActionModes(
+        bool isDesktop,
+        bool isAndroid,
+        bool supportsHotkeysBroadcast)
+    {
+        return CustomActionsExtensions.GetValues().Where(x => x switch
+        {
+            CustomActions.Event => isDesktop || isAndroid,
+            CustomActions.TriggerHotkey => isDesktop && supportsHotkeysBroadcast,
+            CustomActions.RunExternalProgram => isDesktop,
+            _ => isDesktop
+        });
+    }
 
     public IEnumerable<Event> EventSource =>
         EventExtensions.GetValues()

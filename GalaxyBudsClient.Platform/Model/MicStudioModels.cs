@@ -126,3 +126,68 @@ public sealed class AppProfileActivityEvent : EventArgs
     public string? ForegroundProcessName { get; init; }
     public IReadOnlyList<string> ActiveCaptureProcesses { get; init; } = [];
 }
+
+public enum AndroidShizukuState
+{
+    NotInstalled = 0,
+    NotRunning = 1,
+    PermissionDenied = 2,
+    Ready = 3
+}
+
+public enum AndroidOemFamily
+{
+    Samsung = 0,
+    PixelAosp = 1,
+    OtherOem = 2
+}
+
+public enum AndroidMicRoutingMode
+{
+    Tier0Local = 0,
+    Tier1NonCallHybrid = 1,
+    Tier1NonCallRawLe = 2,
+    Tier1VoipExperimental = 3
+}
+
+public enum AndroidOnDemandState
+{
+    IdleMediaProtected = 0,
+    PreWarming = 1,
+    ActiveCapture = 2,
+    GracePeriod = 3,
+    CellularHandoff = 4
+}
+
+public sealed record AndroidMicStudioCapabilities(
+    int SdkInt,
+    bool SupportsCommDeviceApi,
+    bool SupportsLeAudio,
+    bool SupportsShizukuAudioPolicy,
+    bool SupportsA2dpCodecRestorer,
+    bool SupportsAuracastSettings,
+    AndroidShizukuState ShizukuState,
+    AndroidOemFamily OemFamily,
+    string Manufacturer,
+    string OemHint)
+{
+    public static AndroidMicStudioCapabilities Unsupported { get; } = new(
+        0, false, false, false, false, false,
+        AndroidShizukuState.NotInstalled, AndroidOemFamily.OtherOem, string.Empty, string.Empty);
+}
+
+public sealed record AndroidMicStudioStatus(
+    AndroidOnDemandState RoutingState,
+    AndroidMicRoutingMode ActiveMode,
+    bool CaptureActive,
+    bool PolicyRegistered,
+    bool PcmVerified,
+    bool ClientSilenced,
+    uint ActiveSampleRateHz,
+    BluetoothMicProfileKind BtProfileKind,
+    MicStudioEngineTier ActiveTier,
+    bool FallbackToRnnoise,
+    bool CellularHandoffActive,
+    bool LocalRecordingActive,
+    string LastRecordedPath,
+    string A2dpCodecSummary);

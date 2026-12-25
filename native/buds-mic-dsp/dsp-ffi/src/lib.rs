@@ -9,6 +9,8 @@
 //! - Every `extern "C"` entrypoint is wrapped in `std::panic::catch_unwind` and checks null pointers.
 
 mod triple_buf;
+#[cfg(feature = "android-jni")]
+pub mod android_jni;
 #[cfg(all(windows, feature = "win-wasapi"))]
 pub mod wasapi_ffi;
 
@@ -526,20 +528,6 @@ pub unsafe extern "C" fn buds_dsp_process_offline_f32(
         BUDS_DSP_OK
     }))
     .unwrap_or(BUDS_DSP_ERR_PANIC)
-}
-
-/// Android JNI feature marker verified by `cargo check -p dsp-ffi --features android-jni`.
-/// Full JNI `Java_*` bindings for the Shizuku `UserService` (`ENCODING_PCM_16BIT`) are wired in
-/// Phase 4 on top of `buds_dsp_process_i16`, `buds_dsp_reconfigure`, and the lock-free triple buffers.
-#[cfg(feature = "android-jni")]
-pub mod android_jni {
-    use super::BUDS_DSP_ABI_VERSION;
-
-    /// Returns the ABI version exposed to Android Shizuku `UserService` JNI callers.
-    #[unsafe(no_mangle)]
-    pub extern "C" fn buds_dsp_android_jni_abi_version() -> u32 {
-        BUDS_DSP_ABI_VERSION
-    }
 }
 
 #[cfg(test)]

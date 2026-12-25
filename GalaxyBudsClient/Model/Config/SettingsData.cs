@@ -101,6 +101,26 @@ public class MicStudioSettings : ReactiveObject
     public double MakeupGainDb { get => _makeupGainDb; set => this.RaiseAndSetIfChanged(ref _makeupGainDb, value); }
     private bool _autoProfilesEnabled = true;
     public bool AutoProfilesEnabled { get => _autoProfilesEnabled; set => this.RaiseAndSetIfChanged(ref _autoProfilesEnabled, value); }
+
+    /* Android Mic Studio & A2DP Restorer (AOT-safe primitives) */
+    private int _androidRoutingMode = 1; // 0=Tier0Local, 1=Tier1NonCallHybrid, 2=Tier1RawLe, 3=Tier1Voip
+    public int AndroidRoutingMode { get => _androidRoutingMode; set => this.RaiseAndSetIfChanged(ref _androidRoutingMode, value); }
+    private bool _androidForceClassicSco;
+    public bool AndroidForceClassicSco { get => _androidForceClassicSco; set => this.RaiseAndSetIfChanged(ref _androidForceClassicSco, value); }
+    private int _androidGracePeriodSec = 12;
+    public int AndroidGracePeriodSec { get => _androidGracePeriodSec; set => this.RaiseAndSetIfChanged(ref _androidGracePeriodSec, value); }
+    private bool _androidExperimentalRawLeAudio;
+    public bool AndroidExperimentalRawLeAudio { get => _androidExperimentalRawLeAudio; set => this.RaiseAndSetIfChanged(ref _androidExperimentalRawLeAudio, value); }
+    private bool _androidExperimentalVoipMode;
+    public bool AndroidExperimentalVoipMode { get => _androidExperimentalVoipMode; set => this.RaiseAndSetIfChanged(ref _androidExperimentalVoipMode, value); }
+    private int _androidA2dpPreferredCodec = -1;
+    public int AndroidA2dpPreferredCodec { get => _androidA2dpPreferredCodec; set => this.RaiseAndSetIfChanged(ref _androidA2dpPreferredCodec, value); }
+    private int _androidA2dpPreferredSampleRate;
+    public int AndroidA2dpPreferredSampleRate { get => _androidA2dpPreferredSampleRate; set => this.RaiseAndSetIfChanged(ref _androidA2dpPreferredSampleRate, value); }
+    private int _androidA2dpPreferredBitsPerSample;
+    public int AndroidA2dpPreferredBitsPerSample { get => _androidA2dpPreferredBitsPerSample; set => this.RaiseAndSetIfChanged(ref _androidA2dpPreferredBitsPerSample, value); }
+    private bool _androidAbsoluteVolumeEnabled = true;
+    public bool AndroidAbsoluteVolumeEnabled { get => _androidAbsoluteVolumeEnabled; set => this.RaiseAndSetIfChanged(ref _androidAbsoluteVolumeEnabled, value); }
 }
 
 public class AppProfileRule : ReactiveObject

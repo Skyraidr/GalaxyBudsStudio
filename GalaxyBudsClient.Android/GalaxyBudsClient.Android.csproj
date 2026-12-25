@@ -59,4 +59,11 @@
       <AdditionalProperties>IsAndroid=true</AdditionalProperties>
     </ProjectReference>
   </ItemGroup>
+
+  <!-- Staged Android Shizuku Audio AARs (:aidl, :userservice, :client + Shizuku API/Provider) & Rust JNI .so
+       Generated off-repo by `android-shizuku-audio/gradlew stageForDotNetAndroid` and `cargo-ndk` (gitignored). -->
+  <ItemGroup Condition="Exists('../android-shizuku-audio/build/dotnet-staging/client-release.aar')">
+    <AndroidLibrary Include="../android-shizuku-audio/build/dotnet-staging/*.aar" Bind="false" />
+    <AndroidJavaLibrary Include="../android-shizuku-audio/build/dotnet-staging/*.jar" Bind="false" />
+  </ItemGroup>
 </Project>

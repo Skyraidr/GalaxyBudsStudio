@@ -117,7 +117,9 @@ public class BluetoothService : IBluetoothService
             _socket = null;
             
             Log.Error("Android.BluetoothService: ConnectAsync: {ExMessage}", ex.Message);
-            throw new BluetoothException(BluetoothException.ErrorCodes.ConnectFailed, "Connection failed. Your earbuds are either out of range or in use by the official manager app.");
+            var busyHint = "SPP socket busy or unreachable. Only one app may hold the Galaxy Buds RFCOMM socket at a time — " +
+                           "on Samsung One UI, close Galaxy Wearable / native Buds Settings and retry.";
+            throw new BluetoothException(BluetoothException.ErrorCodes.ConnectFailed, busyHint);
         }
 
         OnConnectionEstablished();

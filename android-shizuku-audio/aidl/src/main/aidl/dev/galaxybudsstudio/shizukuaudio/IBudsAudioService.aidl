@@ -1,16 +1,50 @@
 package dev.galaxybudsstudio.shizukuaudio;
 
 /**
- * Control-plane Binder contract between the Android client and the Shizuku UserService.
+ * Control-plane Binder contract between the Android host app (:client) and the
+ * Shizuku UserService (:userservice, UID 2000).
  *
- * INVARIANT: PCM audio buffers MUST NEVER cross AIDL/Binder. The UserService loads
- * libbuds_mic_dsp.so directly via JNI and executes DSP in-process.
- *
- * Phase 1 stub — full lifecycle, telemetry, and mode-switching methods will be added in Phase 4.
+ * NON-NEGOTIABLE INVARIANT:
+ * PCM audio buffers MUST NEVER cross AIDL/Binder. The UserService loads
+ * `libbuds_mic_dsp.so` directly via JNI (`NativeBudsDsp`) and runs the full
+ * capture -> DSP -> AudioPolicy virtual-mic injection loop in-process.
  */
 interface IBudsAudioService {
     int getAbiVersion();
-    void updateSuppressionStrength(float strength);
-    void preWarmLink();
-    void stopService();
+    boolean verifyCallerCertificate(String expectedSha256Hex);
+    int configureSession(
+        int hostUid,
+        int routingMode,
+        int sampleRateHz,
+        int engineTier,
+        String modelPath,
+        boolean forceClassicSco,
+        int gracePeriodSec,
+        in String[] whitelistedPackages
+    );
+    int startVirtualMic();
+    int stopVirtualMic();
+    int preWarm(int durationSec);
+    int updateDspParams(
+        boolean bypass,
+        boolean monitorResidual,
+        boolean hpfEnabled,
+        boolean eqEnabled,
+        float suppressionStrength,
+        float makeupGainDb,
+        boolean gateEnabled,
+        float gateOpenDb,
+        float gateCloseDb,
+        float gateHoldMs,
+        float gateReleaseMs,
+        float gateFloorDb,
+        in float[] eqBandGains,
+        int engineTier
+    );
+    int reconfigureDsp(int sampleRateHz, int engineTier, String modelPath);
+    int readMeters(out float[] outMeters73);
+    int getStatusFlags(out int[] outStatus12);
+    void notifyCellularCallState(int callState);
+    boolean setAbsoluteVolumeEnabled(boolean enabled);
+    void destroy();
 }

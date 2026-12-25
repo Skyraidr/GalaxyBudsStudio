@@ -1,17 +1,29 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" android:installLocation="auto">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          xmlns:tools="http://schemas.android.com/tools"
+          android:installLocation="auto">
 	<uses-feature android:name="android.hardware.bluetooth" android:required="true"/>
+	<uses-feature android:name="android.hardware.microphone" android:required="false"/>
 
 	<uses-permission android:name="android.permission.INTERNET" />
 	<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+	<uses-permission android:name="android.permission.RECORD_AUDIO" />
+	<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+	<uses-permission android:name="android.permission.READ_PHONE_STATE" />
+	<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+	<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+	<uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+	<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+	<uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
 
-	<!-- Request legacy Bluetooth permissions on older devices. -->
+	<!-- Request legacy Bluetooth permissions on older devices (Android 7–11). -->
 	<uses-permission android:name="android.permission.BLUETOOTH"
 					 android:maxSdkVersion="30" />
 	<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"
 					 android:maxSdkVersion="30"/>
 
 	<queries>
+		<package android:name="moe.shizuku.privileged.api" />
 		<package android:name="com.samsung.accessory.fridaymgr" />
 		<package android:name="com.samsung.accessory.popcornmgr" />
 		<package android:name="com.samsung.accessory.neobeanmgr" />
@@ -22,5 +34,15 @@
 		<package android:name="com.samsung.accessory.jellymgr" />
 	</queries>
 	
-	<application android:label="Galaxy Buds Manager" android:icon="@mipmap/ic_launcher" />
+	<application android:label="Galaxy Buds Studio" android:icon="@mipmap/ic_launcher">
+		<provider
+			android:name="androidx.core.content.FileProvider"
+			android:authorities="${applicationId}.fileprovider"
+			android:exported="false"
+			android:grantUriPermissions="true">
+			<meta-data
+				android:name="android.support.FILE_PROVIDER_PATHS"
+				android:resource="@xml/file_paths" />
+		</provider>
+	</application>
 </manifest>

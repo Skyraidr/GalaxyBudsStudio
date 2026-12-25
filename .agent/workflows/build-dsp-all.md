@@ -43,7 +43,14 @@ cargo ndk -t arm64-v8a -t armeabi-v7a -o ../../android-shizuku-audio/userservice
 Pop-Location
 ```
 
-## 4. Verify Managed .NET 11 Windows & Android Builds
+## 4. Build & Stage Android Shizuku AARs (`android-shizuku-audio`)
+```powershell
+Push-Location android-shizuku-audio
+.\gradlew.bat test assembleRelease stageForDotNetAndroid --no-daemon
+Pop-Location
+```
+
+## 5. Verify Managed .NET 11 Windows & Android Builds
 ```powershell
 dotnet build GalaxyBudsClient/GalaxyBudsClient.csproj -r win-x64
 dotnet build GalaxyBudsClient.Platform.Windows/GalaxyBudsClient.Platform.Windows.csproj -r win-x64

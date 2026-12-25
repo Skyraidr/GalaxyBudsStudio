@@ -186,6 +186,9 @@ public class App : Application
             case Event.ShowBatteryPopup:
                 ShowPopup(true);
                 break;
+            case Event.PreWarmMicStudio:
+                _ = PlatformImpl.MicStudioAudioHost.PreWarmAsync();
+                break;
         }
     }
     
