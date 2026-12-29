@@ -27,6 +27,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
@@ -60,12 +61,69 @@ class BudsAudioUserService(private val hostContext: Context) : IBudsAudioService
         const val IDX_ROUTING_MODE = 9
         const val IDX_HOTSWAP_COUNT = 10
         const val IDX_CELLULAR_HANDOFF = 11
+
+        // Single active service owner per UID 2000 Shizuku process so rebinding after a host
+        // force-stop cleanly shuts down any previous instance's threads and AudioPolicy mix.
+        private val activeProcessOwner = AtomicReference<BudsAudioUserService?>(null)
+    }
+
+    private fun claimProcessOwnership() {
+        val prev = activeProcessOwner.getAndSet(this)
+        if (prev != null && prev !== this) {
+            Log.i(TAG, "Replacing previous BudsAudioUserService instance -> tearing down orphaned threads & AudioPolicy")
+            prev.stopVirtualMicInternal()
+        }
+        killStalePeerUserServices()
+    }
+
+    /**
+     * Scans `/proc/<pid>/cmdline` for any lingering zombie `:buds_audio_service` UID 2000 process
+     * left behind by an earlier crash or host force-stop and terminates it so Android's
+     * AudioService immediately unregisters any orphaned `AudioPolicy` mix ahead of ours.
+     */
+    private fun killStalePeerUserServices() {
+        val myPid = Process.myPid()
+        var killedAny = false
+        try {
+            val procDir = java.io.File("/proc")
+            val entries = procDir.listFiles() ?: return
+            for (entry in entries) {
+                val pid = entry.name.toIntOrNull() ?: continue
+                if (pid == myPid || pid <= 1) continue
+                val cmdlineFile = java.io.File(entry, "cmdline")
+                val cmdline = try {
+                    cmdlineFile.readText().replace('\u0000', ' ').trim()
+                } catch (_: Throwable) {
+                    continue
+                }
+                if (cmdline.contains(":buds_audio_service")) {
+                    Log.w(TAG, "Terminating stale zombie UserService pid=$pid ($cmdline)")
+                    try {
+                        Process.killProcess(pid)
+                        killedAny = true
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Failed to kill stale pid=$pid: ${t.message}")
+                    }
+                }
+            }
+            if (killedAny) {
+                // Allow AudioService Binder death recipient to finish unregistering orphaned mixes
+                Thread.sleep(120L)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "killStalePeerUserServices scan error: ${t.message}")
+        }
     }
 
     private val fakeContext = FakeContext(hostContext)
     private val audioManager = fakeContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val policyBridge = AudioPolicyReflectionBridge(fakeContext, audioManager)
     private val stateMachine = OnDemandRoutingStateMachine()
+
+    init {
+        // Immediately reap any zombie :buds_audio_service process left over from a prior crash/install
+        killStalePeerUserServices()
+    }
 
     private val lock = Any()
     private val dspHandle = AtomicLong(0L)
@@ -170,6 +228,7 @@ class BudsAudioUserService(private val hostContext: Context) : IBudsAudioService
             return -10 // API 33+ required
         }
         val callerUid = Binder.getCallingUid()
+        claimProcessOwnership()
         return withShellIdentity {
             synchronized(lock) {
                 if (hostAppUid <= 0) {
@@ -200,15 +259,20 @@ class BudsAudioUserService(private val hostContext: Context) : IBudsAudioService
 
     override fun stopVirtualMic(): Int {
         enforceCallerOrThrow()
-        return withShellIdentity {
+        stopVirtualMicInternal()
+        return NativeBudsDsp.STATUS_OK
+    }
+
+    private fun stopVirtualMicInternal() {
+        withShellIdentity {
             synchronized(lock) {
                 stateMachine.disarmService()
                 stopSharedPumpLocked()
                 stopCaptureLoopLocked()
                 stopWatchdogLocked()
                 policyBridge.unregister()
+                AudioPolicyReflectionBridge.unregisterAllProcessPolicies()
                 releaseBluetoothCommDevice()
-                NativeBudsDsp.STATUS_OK
             }
         }
     }
@@ -216,6 +280,7 @@ class BudsAudioUserService(private val hostContext: Context) : IBudsAudioService
     override fun preWarm(durationSec: Int): Int {
         enforceCallerOrThrow()
         val callerUid = Binder.getCallingUid()
+        claimProcessOwnership()
         return withShellIdentity {
             synchronized(lock) {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return@withShellIdentity -10
@@ -409,8 +474,9 @@ class BudsAudioUserService(private val hostContext: Context) : IBudsAudioService
     }
 
     override fun destroy() {
+        Log.i(TAG, "BudsAudioUserService.destroy() -> tearing down AudioPolicy and exiting UID 2000 process")
         synchronized(lock) {
-            stopVirtualMic()
+            stopVirtualMicInternal()
             sharedPcmRing?.close()
             sharedPcmRing = null
             val h = dspHandle.getAndSet(0L)
@@ -418,6 +484,15 @@ class BudsAudioUserService(private val hostContext: Context) : IBudsAudioService
                 NativeBudsDsp.nativeDestroy(h)
             }
         }
+        // Per Shizuku UserService lifecycle contract: explicitly exit the app_process JVM so
+        // non-daemon audio threads never leave zombie UID 2000 processes holding AudioPolicies.
+        Thread({
+            try {
+                Thread.sleep(50L)
+            } catch (_: InterruptedException) {
+            }
+            kotlin.system.exitProcess(0)
+        }, "BudsUserServiceExit").start()
     }
 
     private fun startSharedPumpLocked() {

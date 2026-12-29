@@ -43,7 +43,9 @@ class BudsAudioBridgeFacade(private val context: Context) {
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val localEngine = LocalMicStudioEngine(context)
-    private val shizukuController = ShizukuBridgeController(context)
+    private val shizukuController = ShizukuBridgeController(context) {
+        onShizukuServiceDisconnected()
+    }
     private val a2dpRestorer = A2dpCodecRestorer(context)
     private val hostStateMachine = OnDemandRoutingStateMachine()
     private val callGuard = CellularCallGuard(context) { callState ->
@@ -128,7 +130,11 @@ class BudsAudioBridgeFacade(private val context: Context) {
                 context.contentResolver,
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
             ) ?: return false
-            enabled.contains("BudsMicAccessibilityService", ignoreCase = true)
+            val pkgPrefix = "${context.packageName}/"
+            enabled.split(':').any { entry ->
+                entry.startsWith(pkgPrefix, ignoreCase = true) &&
+                    entry.contains("BudsMicAccessibilityService", ignoreCase = true)
+            }
         } catch (_: Throwable) {
             false
         }
@@ -668,6 +674,17 @@ class BudsAudioBridgeFacade(private val context: Context) {
                 Log.i(TAG, "External recorder stopped -> pausing AudioRecord while keeping BT comm link warm for ${gracePeriodSec}s grace")
                 localEngine.pauseCaptureKeepLinkWarm()
             }
+        }
+    }
+
+    private fun onShizukuServiceDisconnected() {
+        Log.w(TAG, "Shizuku UserService disconnected -> disarming host feeder cleanly")
+        usingA11ySharedFeeder = false
+        stopHostFeederWatchdog()
+        hostStateMachine.disarmService()
+        localEngine.setSharedOutputRing(null)
+        if (!localEngine.isRecordingMemo) {
+            localEngine.stop()
         }
     }
 

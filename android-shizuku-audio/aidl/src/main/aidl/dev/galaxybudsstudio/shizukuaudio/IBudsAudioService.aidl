@@ -10,8 +10,8 @@ package dev.galaxybudsstudio.shizukuaudio;
  * capture -> DSP -> AudioPolicy virtual-mic injection loop in-process.
  */
 interface IBudsAudioService {
-    int getAbiVersion();
-    boolean verifyCallerCertificate(String expectedSha256Hex);
+    int getAbiVersion() = 1;
+    boolean verifyCallerCertificate(String expectedSha256Hex) = 2;
     int configureSession(
         int hostUid,
         int routingMode,
@@ -21,10 +21,10 @@ interface IBudsAudioService {
         boolean forceClassicSco,
         int gracePeriodSec,
         in String[] whitelistedPackages
-    );
-    int startVirtualMic();
-    int stopVirtualMic();
-    int preWarm(int durationSec);
+    ) = 3;
+    int startVirtualMic() = 4;
+    int stopVirtualMic() = 5;
+    int preWarm(int durationSec) = 6;
     int updateDspParams(
         boolean bypass,
         boolean monitorResidual,
@@ -41,13 +41,15 @@ interface IBudsAudioService {
         float gateFloorDb,
         in float[] eqBandGains,
         int engineTier
-    );
-    int reconfigureDsp(int sampleRateHz, int engineTier, String modelPath);
-    int readMeters(out float[] outMeters73);
-    int getStatusFlags(out int[] outStatus12);
-    void notifyCellularCallState(int callState);
-    boolean setAbsoluteVolumeEnabled(boolean enabled);
-    int attachSharedPcmRing(in android.os.Bundle sharedRingBundle, int sampleRateHz);
-    void setExternalFeederActive(boolean active);
-    void destroy();
+    ) = 7;
+    int reconfigureDsp(int sampleRateHz, int engineTier, String modelPath) = 8;
+    int readMeters(out float[] outMeters73) = 9;
+    int getStatusFlags(out int[] outStatus12) = 10;
+    void notifyCellularCallState(int callState) = 11;
+    boolean setAbsoluteVolumeEnabled(boolean enabled) = 12;
+    int attachSharedPcmRing(in android.os.Bundle sharedRingBundle, int sampleRateHz) = 13;
+    void setExternalFeederActive(boolean active) = 14;
+    // Shizuku UserService protocol requires exact transaction code 16777114 (FIRST_CALL_TRANSACTION + 16777113)
+    // so Shizuku invokes destroy() automatically whenever the host app unbinds, crashes, or is force-stopped.
+    void destroy() = 16777114;
 }

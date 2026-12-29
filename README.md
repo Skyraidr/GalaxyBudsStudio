@@ -47,7 +47,7 @@
 
 Grab the latest standalone builds from [**GitHub Releases**](https://github.com/Skyraidr/GalaxyBudsStudio/releases):
 - **Windows (`win-x64`):** `GalaxyBudsStudio-win-x64.exe` (self-contained — includes `.NET 11` runtime, native Rust DSP DLL, ONNX Runtime, and bundled GTCRN model; just download and run).
-- **Android (`arm64-v8a`):** `GalaxyBudsStudio-android-arm64.apk` (package ID `dev.galaxybudsstudio.android`; installs cleanly alongside the official Samsung Wearable app or upstream GalaxyBudsClient).
+- **Android (`universal`):** `GalaxyBudsStudio-android-universal.apk` (package ID `dev.galaxybudsstudio.android`; installs cleanly alongside the official Samsung Wearable app or upstream GalaxyBudsClient).
 
 ---
 

@@ -26,6 +26,49 @@ class AudioPolicyReflectionBridge(
         private const val MIX_TYPE_RECORDERS = 1
         private const val ROUTE_FLAG_LOOP_BACK = 0x2
         private const val MIX_ROUTE_FLAG_DISALLOWS_PREFERRED_DEVICE = 0x8
+
+        // Process-wide registry so a previous BudsAudioUserService instance (e.g. after the host
+        // app was force-stopped or rebound into the same UID 2000 Shizuku process) can NEVER leave
+        // an orphaned AudioPolicy mix ahead of the new active mix in AudioPolicyManager.
+        private val processLock = Any()
+        private val activeProcessPolicies = mutableListOf<Pair<AudioManager, Any>>()
+        private val activeProcessTracks = mutableListOf<AudioTrack>()
+
+        fun unregisterAllProcessPolicies() {
+            val tracksCopy: List<AudioTrack>
+            val policiesCopy: List<Pair<AudioManager, Any>>
+            synchronized(processLock) {
+                tracksCopy = activeProcessTracks.toList()
+                activeProcessTracks.clear()
+                policiesCopy = activeProcessPolicies.toList()
+                activeProcessPolicies.clear()
+            }
+            for (t in tracksCopy) {
+                try {
+                    t.pause()
+                    t.flush()
+                    t.stop()
+                } catch (_: Throwable) {
+                } finally {
+                    try {
+                        t.release()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            if (policiesCopy.isNotEmpty()) {
+                Log.i(TAG, "Cleaning up ${policiesCopy.size} active/orphaned AudioPolicy instance(s) in process")
+            }
+            for ((am, pol) in policiesCopy) {
+                try {
+                    val policyClass = Class.forName("android.media.audiopolicy.AudioPolicy")
+                    val unregisterMethod = AudioManager::class.java.getMethod("unregisterAudioPolicy", policyClass)
+                    unregisterMethod.invoke(am, pol)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Error unregistering process AudioPolicy: ${t.message}")
+                }
+            }
+        }
     }
 
     private var registeredPolicy: Any? = null
@@ -43,6 +86,8 @@ class AudioPolicyReflectionBridge(
         }
 
         unregister()
+        // Guarantee zero orphaned mixes from any prior Binder instance in this UID 2000 process
+        unregisterAllProcessPolicies()
 
         return try {
             val mixingRuleBuilderClass = Class.forName("android.media.audiopolicy.AudioMixingRule\$Builder")
@@ -157,6 +202,10 @@ class AudioPolicyReflectionBridge(
             registeredPolicy = policy
             registeredMix = audioMix
             injectionTrack = track
+            synchronized(processLock) {
+                activeProcessPolicies.add(audioManager to policy)
+                activeProcessTracks.add(track)
+            }
             Log.i(
                 TAG,
                 "Registered AudioPolicy virtual mic (mode=${spec.routingMode}, sr=$sampleRateHz, excludedUids=${spec.excludedUids}, presets=${spec.interceptedCapturePresets})"
@@ -165,6 +214,8 @@ class AudioPolicyReflectionBridge(
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to register AudioPolicy virtual mic: ${t.javaClass.simpleName}: ${t.message}", t)
             unregister()
+        // Guarantee zero orphaned mixes from any prior Binder instance in this UID 2000 process
+        unregisterAllProcessPolicies()
             false
         }
     }
@@ -187,6 +238,10 @@ class AudioPolicyReflectionBridge(
         val policy = registeredPolicy
         registeredPolicy = null
         registeredMix = null
+        synchronized(processLock) {
+            if (track != null) activeProcessTracks.remove(track)
+            if (policy != null) activeProcessPolicies.removeAll { it.second === policy }
+        }
         if (policy != null) {
             unregisterPolicyInternal(policy)
         }

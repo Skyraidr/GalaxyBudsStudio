@@ -69,6 +69,17 @@
                           Title="Experimental VoIP Capture Silenced by Android"
                           Message="Android's privacy-sensitive mic concurrency silenced raw BT capture while a VoIP app is active. Disable in-app Krisp/WebRTC Noise Suppression or switch back to Non-Call / Tier 0 mode." />
 
+            <ui:FAInfoBar IsClosable="False"
+                          IsVisible="{Binding ShowEnableConcurrentCaptureButton}"
+                          IsOpen="{Binding ShowEnableConcurrentCaptureButton}"
+                          Severity="Warning"
+                          Title="Concurrent Capture Is Off (Voice Recorder Will Cut Out)"
+                          Message="Turn ON 'Galaxy Buds Studio Concurrent Mic' under Accessibility → Installed apps, then tap Stop &amp; Start Mic Studio. Note: Android turns this off automatically after app updates.">
+                <ui:FAInfoBar.ActionButton>
+                    <Button Content="Open Accessibility Settings" Click="OnOpenConcurrentCaptureClicked" />
+                </ui:FAInfoBar.ActionButton>
+            </ui:FAInfoBar>
+
             <ui:FAInfoBar IsClosable="True"
                           IsVisible="{Binding IsRecommendedSetupBannerVisible}"
                           IsOpen="{Binding IsRecommendedSetupBannerVisible}"

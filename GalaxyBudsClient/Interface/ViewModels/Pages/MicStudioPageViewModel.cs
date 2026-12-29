@@ -842,7 +842,9 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
 
         RecommendedSetupBannerMessage = _androidHost != null
             ? (IsShizukuReady
-                ? "Recommended Broadcast Setup applied (Tier 2 GTCRN 65% + Vocal Compressor + Studio EQ + Shizuku 32 kHz Hybrid)."
+                ? (IsConcurrentCaptureEnabled
+                    ? "Recommended Broadcast Setup applied (Tier 2 GTCRN 65% + Vocal Compressor + Studio EQ + Shizuku 32 kHz Hybrid)."
+                    : "Recommended Setup applied — turn ON 'Galaxy Buds Studio Concurrent Mic' in Accessibility Settings, then tap Stop & Start Mic Studio so Voice Recorder never cuts out.")
                 : "Recommended Broadcast Setup applied (Tier 2 GTCRN 65% + Vocal Compressor + Studio EQ). Start Shizuku for system-wide Voice Recorder & Gemini routing.")
             : "Recommended Broadcast Setup applied (Tier 2 GTCRN 65% + Vocal Compressor + Studio EQ + Auto-Start on Connect).";
         IsRecommendedSetupBannerVisible = true;

@@ -23,7 +23,10 @@ import java.util.concurrent.TimeUnit
  * Security: Computes the host APK's SHA-256 signing certificate digest and immediately pins it via
  * `IBudsAudioService.verifyCallerCertificate()` upon service connection.
  */
-class ShizukuBridgeController(private val context: Context) {
+class ShizukuBridgeController(
+    private val context: Context,
+    private val onDisconnected: (() -> Unit)? = null
+) {
     companion object {
         private const val TAG = "ShizukuBridgeController"
         const val SHIZUKU_PERMISSION_REQUEST_CODE = 0x5B01
@@ -76,6 +79,7 @@ class ShizukuBridgeController(private val context: Context) {
             bound = false
             bindingInFlight = false
             Log.i(TAG, "Disconnected from BudsAudioUserService")
+            onDisconnected?.invoke()
         }
     }
 
