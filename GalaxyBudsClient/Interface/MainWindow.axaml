@@ -9,7 +9,7 @@
         Height="640" Width="700"
         WindowStartupLocation="CenterScreen"
         Icon="/Resources/icon.ico"
-        Title="Galaxy Buds Manager">
+        Title="Galaxy Buds Studio">
 
     <interface:MainView Name="MainView" />
 </Window>

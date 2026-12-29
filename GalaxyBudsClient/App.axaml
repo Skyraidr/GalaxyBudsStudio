@@ -4,7 +4,7 @@
              xmlns:galaxyBudsClient="clr-namespace:GalaxyBudsClient"
              xmlns:controls="clr-namespace:FluentAvalonia.UI.Controls;assembly=FluentAvalonia"
              x:Class="GalaxyBudsClient.App"
-             Name="Galaxy Buds Manager">
+             Name="Galaxy Buds Studio">
 
     <Design.DataContext>
         <galaxyBudsClient:App />
@@ -69,7 +69,7 @@
             <TrayIcon Menu="{Binding TrayMenu, DataType=galaxyBudsClient:App}"
                       Icon="{OnPlatform '/Resources/icon_white_outlined_multi_tray.ico', Windows='/Resources/icon_white_outlined_single_tray.ico', macOS='/Resources/icon_black_tray.ico'}"
                       MacOSProperties.IsTemplateIcon="true"
-                      ToolTipText="Galaxy Buds"
+                      ToolTipText="Galaxy Buds Studio"
                       Clicked="TrayIcon_OnClicked" />
         </TrayIcons>
     </TrayIcon.Icons>

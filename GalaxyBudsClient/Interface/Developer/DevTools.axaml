@@ -9,7 +9,7 @@
         ShowInTaskbar="True"
         WindowStartupLocation="CenterScreen"
         Icon="/Resources/icon.ico"
-        Title="Galaxy Buds Manager - Developer Tools">
+        Title="Galaxy Buds Studio - Developer Tools">
     
     <developer:DevToolsView />
 </Window>

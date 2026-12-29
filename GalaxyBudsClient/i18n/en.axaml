@@ -158,11 +158,10 @@ Right: {1}</sys:String>
     <sys:String x:Key="welcome_textblock_header">Welcome!</sys:String>
     <sys:String x:Key="welcome_register">Set-up your earbuds</sys:String>
     <sys:String x:Key="welcome_register_desc">Choose and register your pair of Galaxy Buds</sys:String>
-    <sys:String x:Key="welcome_textblock_p1">This Galaxy Buds Manager is unofficial and not affiliated with Samsung in any way.
-This program is designed to provide much more functionality over the official Samsung Wearable app. Some features such as 'Game Mode' only work on Samsung phones and cannot be enabled on PCs.</sys:String>
+    <sys:String x:Key="welcome_textblock_p1">Galaxy Buds Studio is an unofficial, open-source companion for Samsung Galaxy Buds and is not affiliated with Samsung in any way.
+It combines full earbud controls with Mic Studio real-time AI microphone noise cancellation on Windows and Android. Note: Samsung-exclusive features such as 'Game Mode' cannot be enabled on PCs.</sys:String>
     <sys:String x:Key="welcome_android_hint_title">Important information for Android users</sys:String>
-    <sys:String x:Key="welcome_android_hint">This app was initially designed for use on desktop computers. Features that need this app to run in the background, such as custom touch actions and battery statistics, are currently unavailable in this version.
-If the official Samsung Wearable app is active alongside this app, connection issues may occur. Please make sure to close the official app properly before using this app.</sys:String>
+    <sys:String x:Key="welcome_android_hint">Only one app can hold the Galaxy Buds Bluetooth control link at a time. If the official Samsung Galaxy Wearable app or One UI Buds settings are open alongside this app, connection issues may occur — close them first before connecting. For best Mic Studio reliability, set Galaxy Buds Studio battery usage to Unrestricted.</sys:String>
 
     <!--Main page-->
     <sys:String x:Key="mainpage_header">Home</sys:String>
@@ -757,7 +756,7 @@ Details:</sys:String>
     <!--Buds app detected page-->
     <sys:String x:Key="budsapp_header">Bluetooth compatibility info</sys:String>
     <sys:String x:Key="budsapp_text_p1">The official Galaxy Buds app is installed alongside this application.</sys:String>
-    <sys:String x:Key="budsapp_text_p2">If it is active in the background, GalaxyBudsClient might have issues connecting to your earbuds. Make sure to unregister your earbuds from the official app or prevent it from running in the background by other means.</sys:String>
+    <sys:String x:Key="budsapp_text_p2">If it is active in the background, Galaxy Buds Studio might have issues connecting to your earbuds. Make sure to close the official app or prevent it from running in the background while connecting.</sys:String>
     <sys:String x:Key="budsapp_text_p3">Keep in mind that only one application can talk to your Galaxy Buds at a time.</sys:String>
 
     <!--Manual pairing-->

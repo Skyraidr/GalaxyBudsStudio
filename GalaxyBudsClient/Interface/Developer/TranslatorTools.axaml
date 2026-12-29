@@ -8,7 +8,7 @@
         Height="390" Width="460" MaxWidth="460"
         WindowStartupLocation="CenterScreen"
         Icon="/Resources/icon.ico"
-        Title="Galaxy Buds Manager - Translator Tools">
+        Title="Galaxy Buds Studio - Translator Tools">
 
         <developer:TranslatorToolsView />
 </Window>

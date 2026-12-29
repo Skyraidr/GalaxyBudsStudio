@@ -20,6 +20,7 @@
     <Import Project="Platform.props" />
     <PropertyGroup Condition="'$(IsWindows)'=='true'">
         <OutputType>WinExe</OutputType>
+        <AssemblyName>GalaxyBudsStudio</AssemblyName>
 
         <!-- Causes crashes on Windows 10/11 if not fully updated: https://github.com/dotnet/runtime/issues/121596 -->
         <CetCompat>false</CetCompat>
@@ -29,11 +30,12 @@
 
         <RuntimeIdentifiers>osx-x64;osx-arm64</RuntimeIdentifiers>
         <_XSAppIconAssets>Assets.xcassets/AppIcon.appiconset</_XSAppIconAssets>
-        <AssemblyName>Galaxy Buds Manager</AssemblyName>
+        <AssemblyName>Galaxy Buds Studio</AssemblyName>
         <SupportedOSPlatformVersion>14.0</SupportedOSPlatformVersion>
     </PropertyGroup>
     <PropertyGroup Condition="'$(IsLinux)'=='true'">
         <OutputType>Exe</OutputType>
+        <AssemblyName>GalaxyBudsStudio</AssemblyName>
     </PropertyGroup>
     <PropertyGroup Condition="'$(IsAndroid)'=='true'">
         <OutputType>Library</OutputType>
@@ -44,6 +46,9 @@
     
     <PropertyGroup>
         <!-- App properties -->
+        <RootNamespace>GalaxyBudsClient</RootNamespace>
+        <Product>Galaxy Buds Studio</Product>
+        <AssemblyTitle>Galaxy Buds Studio</AssemblyTitle>
         <ApplicationIcon>Resources\icon.ico</ApplicationIcon>
         <ApplicationManifest>app.manifest</ApplicationManifest>
         
@@ -78,7 +83,7 @@
 
     <!-- Android: we set the package name in GalaxyBudsClient.Android -->
     <PropertyGroup Condition="'$(IsAndroid)'!='true'">
-        <ApplicationId>me.timschneeberger.galaxybudsclient</ApplicationId>
+        <ApplicationId>dev.galaxybudsstudio.desktop</ApplicationId>
     </PropertyGroup>
     
     <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">

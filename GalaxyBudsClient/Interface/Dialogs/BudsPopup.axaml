@@ -21,7 +21,7 @@
         Topmost="True"
         ShowActivated="False"
         Focusable="False"
-        Title="Galaxy Buds Manager (Popup)"
+        Title="Galaxy Buds Studio (Popup)"
         PointerPressed="Window_OnPointerPressed">
 
     <Border Name="OuterBorder"

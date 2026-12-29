@@ -28,13 +28,13 @@
                        RenderOptions.BitmapInterpolationMode="HighQuality" />
 
                 <StackPanel Spacing="{StaticResource SettingsSubtitleTextSpacing}" Margin="12 0">
-                    <TextBlock Text="Galaxy Buds Manager"
+                    <TextBlock Text="Galaxy Buds Studio"
                                Theme="{StaticResource BoldTitleTextBlockStyle}" />
 
                     <TextBlock Text="{Binding CurrentVersion}"
                                Theme="{StaticResource BodyTextBlockStyle}" />
 
-                    <TextBlock Text="GPL-3.0"
+                    <TextBlock Text="GPL-3.0 • Open-source fork of GalaxyBudsClient"
                                Theme="{StaticResource CaptionTextBlockStyle}" />
 
                     <TextBlock Theme="{StaticResource CaptionTextBlockStyle}"

@@ -13,7 +13,7 @@ namespace GalaxyBudsClient.Platform.Windows.Impl;
 public class DesktopServices : BaseDesktopServices
 {
     private const string PathName = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
-    private const string KeyName = "Galaxy Buds Client";
+    private const string KeyName = "Galaxy Buds Studio";
         
     public override bool IsAutoStartEnabled
     {

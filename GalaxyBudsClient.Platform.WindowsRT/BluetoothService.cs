@@ -90,21 +90,25 @@ namespace GalaxyBudsClient.Platform.WindowsRT
                     Log.Debug("WindowsRT.BluetoothService: Device added: {DeviceInfoId}", deviceInfo.Id);
                     if (deviceInfo.Name != string.Empty)
                     {
+                        IEnumerable<Guid>? knownServices = null;
                         try
                         {
                             var device = await global::Windows.Devices.Bluetooth.BluetoothDevice
                                 .FromIdAsync(deviceInfo.Id).AsTask();
-                            var services = await device.GetRfcommServicesAsync(BluetoothCacheMode.Cached).AsTask();
-                            var knownServices = services?.Services?.Select(x => x.ServiceId.Uuid);
-
-                            lock (_deviceCacheLock)
+                            if (device != null)
                             {
-                                _deviceCache.Add(new BluetoothDeviceRt(deviceInfo, knownServices));
+                                var services = await device.GetRfcommServicesAsync(BluetoothCacheMode.Cached).AsTask();
+                                knownServices = services?.Services?.Select(x => x.ServiceId.Uuid);
                             }
                         }
-                        catch (ArgumentException ex)
+                        catch (Exception ex)
                         {
-                            Log.Error(ex, "Device info added");
+                            Log.Warning(ex, "WindowsRT.BluetoothService: Device not ready during Added ({DeviceInfoId})", deviceInfo.Id);
+                        }
+
+                        lock (_deviceCacheLock)
+                        {
+                            _deviceCache.Add(new BluetoothDeviceRt(deviceInfo, knownServices));
                         }
                     }
                 };
@@ -118,27 +122,34 @@ namespace GalaxyBudsClient.Platform.WindowsRT
                     {
                         updatedMatches = _deviceCache.Where(x => x?.Id == deviceInfoUpdate?.Id).ToList();
                     }
-                    updatedMatches.ForEach(async x =>
+                    foreach (var x in updatedMatches)
                     {
-                        if (string.Equals(x.Address, _bluetoothDevice?.BluetoothAddressAsString(),
-                                StringComparison.CurrentCultureIgnoreCase) &&
-                            (deviceInfoUpdate?.Properties?.ContainsKey("System.Devices.Aep.IsConnected") ?? false))
+                        try
                         {
-                            if ((bool) deviceInfoUpdate.Properties["System.Devices.Aep.IsConnected"])
+                            if (string.Equals(x.Address, _bluetoothDevice?.BluetoothAddressAsString(),
+                                    StringComparison.CurrentCultureIgnoreCase) &&
+                                (deviceInfoUpdate?.Properties?.ContainsKey("System.Devices.Aep.IsConnected") ?? false))
                             {
-                                Log.Debug($"WindowsRT.BluetoothService: Target device connected");
-                                var reconnectUuid = ResolveReconnectServiceUuid(
-                                    _service?.ServiceId?.AsString(),
-                                    _lastPrimaryServiceUuid);
-                                await ConnectAsync(x.Address, reconnectUuid, CancellationToken.None);
-                            }
-                            else
-                            {
-                                Log.Debug($"WindowsRT.BluetoothService: Target device disconnected");
-                                Disconnected?.Invoke(this, "Device disconnected");
+                                if ((bool) deviceInfoUpdate.Properties["System.Devices.Aep.IsConnected"])
+                                {
+                                    Log.Debug($"WindowsRT.BluetoothService: Target device connected");
+                                    var reconnectUuid = ResolveReconnectServiceUuid(
+                                        _service?.ServiceId?.AsString(),
+                                        _lastPrimaryServiceUuid);
+                                    await ConnectAsync(x.Address, reconnectUuid, CancellationToken.None);
+                                }
+                                else
+                                {
+                                    Log.Debug($"WindowsRT.BluetoothService: Target device disconnected");
+                                    Disconnected?.Invoke(this, "Device disconnected");
+                                }
                             }
                         }
-                    });
+                        catch (Exception ex)
+                        {
+                            Log.Warning(ex, "WindowsRT.BluetoothService: Error handling Updated event for {Address}", x.Address);
+                        }
+                    }
 
                     IEnumerable<Guid>? knownServices = null;
                     if (deviceInfoUpdate != null)
@@ -147,12 +158,15 @@ namespace GalaxyBudsClient.Platform.WindowsRT
                         {
                             var device = await global::Windows.Devices.Bluetooth.BluetoothDevice
                                 .FromIdAsync(deviceInfoUpdate.Id).AsTask();
-                            var services = await device.GetRfcommServicesAsync(BluetoothCacheMode.Cached).AsTask();
-                            knownServices = services?.Services?.Select(x => x.ServiceId.Uuid);
+                            if (device != null)
+                            {
+                                var services = await device.GetRfcommServicesAsync(BluetoothCacheMode.Cached).AsTask();
+                                knownServices = services?.Services?.Select(x => x.ServiceId.Uuid);
+                            }
                         }
-                        catch (ArgumentException ex)
+                        catch (Exception ex)
                         {
-                            Log.Error(ex, "Device info updated");
+                            Log.Warning(ex, "WindowsRT.BluetoothService: Device not ready during Updated ({Id})", deviceInfoUpdate.Id);
                         }
                     }
                     
