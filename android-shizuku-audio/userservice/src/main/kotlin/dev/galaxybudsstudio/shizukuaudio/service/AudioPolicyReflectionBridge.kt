@@ -131,11 +131,23 @@ class AudioPolicyReflectionBridge(
                 return false
             }
 
-            // 5. Create injector AudioTrack that feeds denoised PCM16 into AudioFlinger's virtual mic mix
-            val createTrackMethod = policyClass.getMethod("createAudioTrackSource", audioMixClass)
-            val track = createTrackMethod.invoke(policy, audioMix) as? AudioTrack
+            // 5. Create injector AudioTrack that feeds denoised PCM16 into AudioFlinger's virtual mic mix.
+            // On Android 14-16 Shizuku UserService (UID 2000), AOSP AudioPolicy.createAudioTrackSource()
+            // does not call AudioTrack.Builder.setContext(fakeContext), so AudioFlinger rejects the track
+            // with EX_SECURITY (uid=2000 vs host packageName). Build via AudioTrack.Builder().setContext(context)
+            // first on API 31+, falling back to createAudioTrackSource() on older/custom builds.
+            var track: AudioTrack? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                createShellAttributedInjectionTrack(policyClass, audioMixClass, audioMix, sampleRateHz)
+            } else {
+                null
+            }
             if (track == null || track.state != AudioTrack.STATE_INITIALIZED) {
-                Log.e(TAG, "createAudioTrackSource returned null/uninitialized track")
+                track?.release()
+                val createTrackMethod = policyClass.getMethod("createAudioTrackSource", audioMixClass)
+                track = createTrackMethod.invoke(policy, audioMix) as? AudioTrack
+            }
+            if (track == null || track.state != AudioTrack.STATE_INITIALIZED) {
+                Log.e(TAG, "Both shell-attributed AudioTrack and createAudioTrackSource returned null/uninitialized track")
                 track?.release()
                 unregisterPolicyInternal(policy)
                 return false
@@ -177,6 +189,86 @@ class AudioPolicyReflectionBridge(
         registeredMix = null
         if (policy != null) {
             unregisterPolicyInternal(policy)
+        }
+    }
+
+    private fun createShellAttributedInjectionTrack(
+        policyClass: Class<*>,
+        audioMixClass: Class<*>,
+        audioMix: Any,
+        sampleRateHz: Int
+    ): AudioTrack? {
+        return try {
+            val registration = audioMixClass.getMethod("getRegistration").invoke(audioMix) as? String
+            if (registration.isNullOrBlank()) {
+                Log.w(TAG, "AudioMix.getRegistration() returned empty string")
+                return null
+            }
+
+            val tag = try {
+                val addrMethod = policyClass.getDeclaredMethod("addressForTag", audioMixClass)
+                addrMethod.isAccessible = true
+                (addrMethod.invoke(null, audioMix) as? String) ?: "addr=$registration"
+            } catch (_: Throwable) {
+                "addr=$registration"
+            }
+
+            val usageVirtualSource = try {
+                AudioAttributes::class.java.getField("USAGE_VIRTUAL_SOURCE").getInt(null)
+            } catch (_: Throwable) {
+                15 // AudioAttributes.USAGE_VIRTUAL_SOURCE
+            }
+
+            val attrBuilder = AudioAttributes.Builder()
+            // setUsage(USAGE_VIRTUAL_SOURCE) or setSystemUsage depending on Android SDK hidden API
+            try {
+                AudioAttributes.Builder::class.java
+                    .getMethod("setUsage", Int::class.javaPrimitiveType)
+                    .invoke(attrBuilder, usageVirtualSource)
+            } catch (_: Throwable) {
+                AudioAttributes.Builder::class.java
+                    .getMethod("setSystemUsage", Int::class.javaPrimitiveType)
+                    .invoke(attrBuilder, usageVirtualSource)
+            }
+            AudioAttributes.Builder::class.java
+                .getMethod("addTag", String::class.java)
+                .invoke(attrBuilder, tag)
+            val attrs = attrBuilder.build()
+
+            val outFormat = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(sampleRateHz)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .build()
+
+            val minBuf = AudioTrack.getMinBufferSize(
+                sampleRateHz,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(1280)
+
+            val trackBuilder = AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(outFormat)
+                .setBufferSizeInBytes(minBuf * 2)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                trackBuilder.setContext(context)
+            }
+
+            val track = trackBuilder.build()
+            if (track.state == AudioTrack.STATE_INITIALIZED) {
+                Log.i(TAG, "Created shell-attributed virtual mic injector AudioTrack (tag=$tag, sr=$sampleRateHz)")
+                track
+            } else {
+                Log.w(TAG, "Shell-attributed AudioTrack not initialized (state=${track.state})")
+                track.release()
+                null
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Shell-attributed injector AudioTrack failed: ${t.javaClass.simpleName}: ${t.message}")
+            null
         }
     }
 

@@ -12,6 +12,7 @@
     <Nullable>enable</Nullable>
     <AndroidPackageFormats>apk;aab</AndroidPackageFormats>
     <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
     
     <DefineConstants>$(DefineConstants);Android</DefineConstants>
   </PropertyGroup>

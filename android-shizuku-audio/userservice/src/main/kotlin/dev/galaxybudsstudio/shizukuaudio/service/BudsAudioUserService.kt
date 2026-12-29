@@ -8,8 +8,10 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioRecordingConfiguration
 import android.media.AudioTrack
+import android.media.MediaRecorder
 import android.os.Binder
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
@@ -17,6 +19,7 @@ import android.util.Log
 import dev.galaxybudsstudio.shizukuaudio.IBudsAudioService
 import dev.galaxybudsstudio.shizukuaudio.dsp.DspParamPacket
 import dev.galaxybudsstudio.shizukuaudio.dsp.NativeBudsDsp
+import dev.galaxybudsstudio.shizukuaudio.dsp.SharedPcmRingBuffer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
@@ -93,6 +96,13 @@ class BudsAudioUserService(private val hostContext: Context) : IBudsAudioService
     @Volatile
     private var modelPath: String? = null
 
+    @Volatile
+    private var sharedPcmRing: SharedPcmRingBuffer? = null
+
+    private val externalFeederActive = AtomicBoolean(false)
+    private var sharedPumpThread: Thread? = null
+    private val sharedPumpRunning = AtomicBoolean(false)
+
     private var whitelistedPackages: Set<String> = emptySet()
     private var audioThread: Thread? = null
     private var primerTrack: AudioTrack? = null
@@ -159,52 +169,72 @@ class BudsAudioUserService(private val hostContext: Context) : IBudsAudioService
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             return -10 // API 33+ required
         }
-        synchronized(lock) {
-            if (hostAppUid <= 0) {
-                hostAppUid = Binder.getCallingUid()
-            }
-            val snap = stateMachine.armService()
-            if (snap.state == OnDemandRoutingState.CELLULAR_HANDOFF) {
-                return -11 // Cellular call active
-            }
+        val callerUid = Binder.getCallingUid()
+        return withShellIdentity {
+            synchronized(lock) {
+                if (hostAppUid <= 0) {
+                    hostAppUid = callerUid
+                }
+                val snap = stateMachine.armService()
+                if (snap.state == OnDemandRoutingState.CELLULAR_HANDOFF) {
+                    return@withShellIdentity -11 // Cellular call active
+                }
 
-            val spec = AudioPolicyRuleSpec.build(hostAppUid, routingMode)
-            val sr = activeSampleRateHz.get()
-            ensureDspHandleLocked(sr, activeTier.get(), modelPath)
+                val spec = AudioPolicyRuleSpec.build(hostAppUid, routingMode)
+                val sr = activeSampleRateHz.get()
+                ensureDspHandleLocked(sr, activeTier.get(), modelPath)
 
-            if (!policyBridge.register(spec, sr)) {
-                return -12
+                if (!policyBridge.register(spec, sr)) {
+                    return@withShellIdentity -12
+                }
+
+                if (externalFeederActive.get() && sharedPcmRing != null) {
+                    startSharedPumpLocked()
+                } else {
+                    startWatchdogLocked()
+                }
+                NativeBudsDsp.STATUS_OK
             }
-
-            startWatchdogLocked()
-            return NativeBudsDsp.STATUS_OK
         }
     }
 
     override fun stopVirtualMic(): Int {
         enforceCallerOrThrow()
-        synchronized(lock) {
-            stateMachine.disarmService()
-            stopCaptureLoopLocked()
-            stopWatchdogLocked()
-            policyBridge.unregister()
-            releaseBluetoothCommDevice()
-            return NativeBudsDsp.STATUS_OK
+        return withShellIdentity {
+            synchronized(lock) {
+                stateMachine.disarmService()
+                stopSharedPumpLocked()
+                stopCaptureLoopLocked()
+                stopWatchdogLocked()
+                policyBridge.unregister()
+                releaseBluetoothCommDevice()
+                NativeBudsDsp.STATUS_OK
+            }
         }
     }
 
     override fun preWarm(durationSec: Int): Int {
         enforceCallerOrThrow()
-        synchronized(lock) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return -10
-            if (!policyBridge.isRegistered && hostAppUid > 0) {
-                startVirtualMic()
+        val callerUid = Binder.getCallingUid()
+        return withShellIdentity {
+            synchronized(lock) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return@withShellIdentity -10
+                if (hostAppUid <= 0) hostAppUid = callerUid
+                if (!policyBridge.isRegistered && hostAppUid > 0) {
+                    val spec = AudioPolicyRuleSpec.build(hostAppUid, routingMode)
+                    val sr = activeSampleRateHz.get()
+                    ensureDspHandleLocked(sr, activeTier.get(), modelPath)
+                    if (policyBridge.register(spec, sr)) {
+                        stateMachine.armService()
+                        startWatchdogLocked()
+                    }
+                }
+                val snap = stateMachine.onPreWarmRequested(System.currentTimeMillis(), durationSec)
+                if (snap.shouldCaptureAndProcess) {
+                    ensureCaptureLoopStartedLocked(playChimeOnReady = true)
+                }
+                NativeBudsDsp.STATUS_OK
             }
-            val snap = stateMachine.onPreWarmRequested(System.currentTimeMillis(), durationSec)
-            if (snap.shouldCaptureAndProcess) {
-                ensureCaptureLoopStartedLocked(playChimeOnReady = true)
-            }
-            return NativeBudsDsp.STATUS_OK
         }
     }
 
@@ -243,7 +273,7 @@ class BudsAudioUserService(private val hostContext: Context) : IBudsAudioService
         )
         lastParams = packet
         val h = dspHandle.get()
-        return if (h > 0L) packet.applyTo(h) else NativeBudsDsp.STATUS_OK
+        return if (h != 0L) packet.applyTo(h) else NativeBudsDsp.STATUS_OK
     }
 
     override fun reconfigureDsp(sampleRateHz: Int, engineTier: Int, modelPath: String?): Int {
@@ -254,7 +284,7 @@ class BudsAudioUserService(private val hostContext: Context) : IBudsAudioService
             activeSampleRateHz.set(sr)
             activeTier.set(engineTier)
             val h = dspHandle.get()
-            if (h <= 0L || !NativeBudsDsp.isLibraryLoaded) {
+            if (h == 0L || !NativeBudsDsp.isLibraryLoaded) {
                 return ensureDspHandleLocked(sr, engineTier, modelPath)
             }
             val rc = NativeBudsDsp.nativeReconfigure(h, sr, engineTier, modelPath)
@@ -267,7 +297,7 @@ class BudsAudioUserService(private val hostContext: Context) : IBudsAudioService
         enforceCallerOrThrow()
         if (outMeters73 == null || outMeters73.size < NativeBudsDsp.METER_FLOAT_COUNT) return -3
         val h = dspHandle.get()
-        if (h <= 0L || !NativeBudsDsp.isLibraryLoaded) return -1
+        if (h == 0L || !NativeBudsDsp.isLibraryLoaded) return -1
         return NativeBudsDsp.nativeReadMeters(h, outMeters73)
     }
 
@@ -293,56 +323,182 @@ class BudsAudioUserService(private val hostContext: Context) : IBudsAudioService
 
     override fun notifyCellularCallState(callState: Int) {
         enforceCallerOrThrow()
-        synchronized(lock) {
-            val snap = stateMachine.onCellularCallStateChanged(callState, System.currentTimeMillis())
-            if (snap.state == OnDemandRoutingState.CELLULAR_HANDOFF) {
-                Log.i(TAG, "CALL_STATE_OFFHOOK -> tearing down AudioPolicy virtual mic for SM-R640 hardware handoff")
-                stopCaptureLoopLocked()
-                policyBridge.unregister()
-                releaseBluetoothCommDevice()
-            } else if (callState == TelephonyCallStates.CALL_STATE_IDLE && snap.shouldRegisterAudioPolicy && !policyBridge.isRegistered) {
-                val spec = AudioPolicyRuleSpec.build(hostAppUid, routingMode)
-                policyBridge.register(spec, activeSampleRateHz.get())
+        withShellIdentity {
+            synchronized(lock) {
+                val snap = stateMachine.onCellularCallStateChanged(callState, System.currentTimeMillis())
+                if (snap.state == OnDemandRoutingState.CELLULAR_HANDOFF) {
+                    Log.i(TAG, "CALL_STATE_OFFHOOK -> tearing down AudioPolicy virtual mic for SM-R640 hardware handoff")
+                    stopSharedPumpLocked()
+                    stopCaptureLoopLocked()
+                    policyBridge.unregister()
+                    releaseBluetoothCommDevice()
+                } else if (callState == TelephonyCallStates.CALL_STATE_IDLE && snap.shouldRegisterAudioPolicy && !policyBridge.isRegistered) {
+                    val spec = AudioPolicyRuleSpec.build(hostAppUid, routingMode)
+                    if (policyBridge.register(spec, activeSampleRateHz.get()) &&
+                        externalFeederActive.get() &&
+                        sharedPcmRing != null
+                    ) {
+                        startSharedPumpLocked()
+                    }
+                }
             }
         }
     }
 
     override fun setAbsoluteVolumeEnabled(enabled: Boolean): Boolean {
         enforceCallerOrThrow()
+        return withShellIdentity {
+            try {
+                // Shell UID 2000 can toggle persist.bluetooth.disableabsvolume via Settings / system prop
+                val disableFlag = if (enabled) "0" else "1"
+                val proc = Runtime.getRuntime().exec(
+                    arrayOf("setprop", "persist.bluetooth.disableabsvolume", disableFlag)
+                )
+                proc.waitFor(2, TimeUnit.SECONDS) && proc.exitValue() == 0
+            } catch (t: Throwable) {
+                Log.w(TAG, "setAbsoluteVolumeEnabled failed: ${t.message}")
+                false
+            }
+        }
+    }
+
+    override fun attachSharedPcmRing(sharedRingBundle: Bundle?, sampleRateHz: Int): Int {
+        enforceCallerOrThrow()
+        synchronized(lock) {
+            stopSharedPumpLocked()
+            sharedPcmRing?.close()
+            sharedPcmRing = SharedPcmRingBuffer.attachFromBundle(sharedRingBundle)
+            if (sharedPcmRing == null) {
+                externalFeederActive.set(false)
+                return -2
+            }
+            if (sampleRateHz > 0) {
+                activeSampleRateHz.set(normalizeSupportedRate(sampleRateHz))
+            }
+            Log.i(TAG, "Attached SharedMemory SPSC PCM ring (sr=${activeSampleRateHz.get()})")
+            return NativeBudsDsp.STATUS_OK
+        }
+    }
+
+    override fun setExternalFeederActive(active: Boolean) {
+        enforceCallerOrThrow()
+        synchronized(lock) {
+            externalFeederActive.set(active && sharedPcmRing != null)
+            if (externalFeederActive.get()) {
+                // Stop internal UID 2000 AudioRecord so it never competes with host app's A11y capture
+                stopCaptureLoopLocked()
+                releaseBluetoothCommDevice()
+                if (policyBridge.isRegistered) {
+                    startSharedPumpLocked()
+                }
+            } else {
+                stopSharedPumpLocked()
+            }
+        }
+    }
+
+    private inline fun <T> withShellIdentity(block: () -> T): T {
+        val token = Binder.clearCallingIdentity()
         return try {
-            // Shell UID 2000 can toggle persist.bluetooth.disableabsvolume via Settings / system prop
-            val disableFlag = if (enabled) "0" else "1"
-            val proc = Runtime.getRuntime().exec(
-                arrayOf("setprop", "persist.bluetooth.disableabsvolume", disableFlag)
-            )
-            proc.waitFor(2, TimeUnit.SECONDS) && proc.exitValue() == 0
-        } catch (t: Throwable) {
-            Log.w(TAG, "setAbsoluteVolumeEnabled failed: ${t.message}")
-            false
+            block()
+        } finally {
+            Binder.restoreCallingIdentity(token)
         }
     }
 
     override fun destroy() {
         synchronized(lock) {
             stopVirtualMic()
+            sharedPcmRing?.close()
+            sharedPcmRing = null
             val h = dspHandle.getAndSet(0L)
-            if (h > 0L && NativeBudsDsp.isLibraryLoaded) {
+            if (h != 0L && NativeBudsDsp.isLibraryLoaded) {
                 NativeBudsDsp.nativeDestroy(h)
             }
         }
     }
 
+    private fun startSharedPumpLocked() {
+        if (sharedPumpRunning.get()) return
+        val ring = sharedPcmRing ?: return
+        ring.reset()
+        sharedPumpRunning.set(true)
+        val sr = activeSampleRateHz.get().coerceIn(8_000, 48_000)
+        val blockSamples20ms = (sr / 50).coerceAtLeast(160)
+        val fadeTargetSamples = (sr / 200).coerceAtLeast(40) // exact 5 ms fade-in at any sample rate
+        val t = Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+            val scratch = ByteArray(blockSamples20ms * 4) // 40 ms max read chunk
+            // Keep AUDIO_DEVICE_IN_REMOTE_SUBMIX continuously connected while Tier 1 is armed
+            // by feeding virtual-sink silence when idle (zero impact on A2DP/LE Audio media playback).
+            // Prevents AudioFlinger underrun-disconnect and eliminates mid-recording bottom-mic switches.
+            val silenceBlock = ByteArray(blockSamples20ms * 2) // exact 20 ms @ sr mono PCM16
+            var wasIdle = true
+            Log.i(TAG, "SharedMemory PCM injector pump started (sr=${sr}Hz, continuous r_submix keepalive)")
+            try {
+                while (sharedPumpRunning.get()) {
+                    val n = ring.read(scratch, scratch.size)
+                    val track = policyBridge.injectionTrack
+                    if (n > 0) {
+                        if (wasIdle) {
+                            // 5 ms click-free fade-in
+                            val fadeSamples = (n / 2).coerceAtMost(fadeTargetSamples)
+                            for (i in 0 until fadeSamples) {
+                                val lo = scratch[i * 2].toInt() and 0xFF
+                                val hi = scratch[i * 2 + 1].toInt()
+                                val sample = (hi shl 8) or lo
+                                val scaled = (sample * i) / fadeSamples
+                                scratch[i * 2] = (scaled and 0xFF).toByte()
+                                scratch[i * 2 + 1] = ((scaled shr 8) and 0xFF).toByte()
+                            }
+                            wasIdle = false
+                        }
+                        captureActive.set(true)
+                        track?.write(scratch, 0, n, AudioTrack.WRITE_BLOCKING)
+                    } else {
+                        wasIdle = true
+                        captureActive.set(false)
+                        if (track != null) {
+                            track.write(silenceBlock, 0, silenceBlock.size, AudioTrack.WRITE_BLOCKING)
+                        } else {
+                            Thread.sleep(10L)
+                        }
+                    }
+                }
+            } catch (_: InterruptedException) {
+            } catch (ex: Throwable) {
+                Log.w(TAG, "SharedMemory PCM pump error: ${ex.message}")
+            } finally {
+                captureActive.set(false)
+                Log.i(TAG, "SharedMemory PCM injector pump stopped")
+            }
+        }, "BudsShmInjectorPump")
+        t.priority = Thread.MAX_PRIORITY
+        sharedPumpThread = t
+        t.start()
+    }
+
+    private fun stopSharedPumpLocked() {
+        sharedPumpRunning.set(false)
+        sharedPumpThread?.interrupt()
+        try {
+            sharedPumpThread?.join(1000L)
+        } catch (_: InterruptedException) {
+        }
+        sharedPumpThread = null
+    }
+
     private fun ensureDspHandleLocked(sr: Int, tier: Int, path: String?): Int {
         if (!NativeBudsDsp.isLibraryLoaded) return -1
         val existing = dspHandle.get()
-        if (existing > 0L) {
+        if (existing != 0L) {
             val rc = NativeBudsDsp.nativeReconfigure(existing, sr, tier, path)
             fallbackToRnnoise.set(rc == NativeBudsDsp.STATUS_FALLBACK_RNNOISE)
             lastParams.applyTo(existing)
             return rc
         }
         val created = NativeBudsDsp.nativeCreate(sr, tier, path)
-        if (created <= 0L) return -2
+        if (created == 0L) return -2
         dspHandle.set(created)
         lastParams.applyTo(created)
         return NativeBudsDsp.STATUS_OK
@@ -468,6 +624,8 @@ class BudsAudioUserService(private val hostContext: Context) : IBudsAudioService
                 startSilentPrimer()
             }
 
+            val btInputDevice = selectBluetoothInputDevice(spec)
+
             val sr = activeSampleRateHz.get()
             val minBytes = AudioRecord.getMinBufferSize(
                 sr,
@@ -481,10 +639,11 @@ class BudsAudioUserService(private val hostContext: Context) : IBudsAudioService
                 sampleRateHz = sr,
                 bufferBytes = minBytes * 2
             )
-
-            if (btDevice != null) {
-                recorder.setPreferredDevice(btDevice)
+            if (btInputDevice != null) {
+                recorder.setPreferredDevice(btInputDevice)
             }
+            recorder.startRecording()
+            Log.i(TAG, "Opened UID 2000 capture source=${spec.rawCaptureSource} on BT input id=${btInputDevice?.id} type=${btInputDevice?.type} (routed=${recorder.routedDevice?.type})")
 
             // Pre-allocated direct ByteBuffers -> ZERO heap allocations inside the RT audio loop!
             val blockSamples = (sr / 50).coerceAtLeast(160) // 20 ms block
@@ -492,7 +651,6 @@ class BudsAudioUserService(private val hostContext: Context) : IBudsAudioService
             val inDirect = ByteBuffer.allocateDirect(blockBytes).order(ByteOrder.nativeOrder())
             val outDirect = ByteBuffer.allocateDirect(blockBytes).order(ByteOrder.nativeOrder())
 
-            recorder.startRecording()
             captureActive.set(true)
             var verifiedOnce = false
 
@@ -513,7 +671,7 @@ class BudsAudioUserService(private val hostContext: Context) : IBudsAudioService
                 }
 
                 val h = dspHandle.get()
-                val outSamples = if (h > 0L && NativeBudsDsp.isLibraryLoaded) {
+                val outSamples = if (h != 0L && NativeBudsDsp.isLibraryLoaded) {
                     NativeBudsDsp.nativeProcessDirectInt16(h, inDirect, outDirect, frames)
                 } else {
                     outDirect.clear()
@@ -533,6 +691,7 @@ class BudsAudioUserService(private val hostContext: Context) : IBudsAudioService
             Log.e(TAG, "Capture/DSP/Inject loop error: ${t.message}", t)
         } finally {
             captureActive.set(false)
+            clearPreferredInputForPreset(MediaRecorder.AudioSource.VOICE_UPLINK)
             try {
                 recorder?.stop()
             } catch (_: Throwable) {
@@ -566,6 +725,49 @@ class BudsAudioUserService(private val hostContext: Context) : IBudsAudioService
             }
         }
         return chosen
+    }
+
+    private fun selectBluetoothInputDevice(spec: AudioPolicyRuleSpec): AudioDeviceInfo? {
+        val inputs = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+        val bleIn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
+        } else {
+            null
+        }
+        val scoIn = inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+        return when {
+            forceClassicSco -> scoIn ?: bleIn
+            spec.routingMode == AudioPolicyConstants.MODE_TIER1_NON_CALL_RAW_LE -> bleIn ?: scoIn
+            else -> bleIn ?: scoIn
+        }
+    }
+
+    private fun setPreferredInputForPreset(preset: Int, inputDevice: AudioDeviceInfo) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        try {
+            val attrsClass = Class.forName("android.media.AudioDeviceAttributes")
+            val attrs = attrsClass.getDeclaredConstructor(AudioDeviceInfo::class.java).newInstance(inputDevice)
+            val method = AudioManager::class.java.getMethod(
+                "setPreferredDeviceForCapturePreset",
+                Int::class.javaPrimitiveType,
+                attrsClass
+            )
+            method.invoke(audioManager, preset, attrs)
+        } catch (t: Throwable) {
+            Log.w(TAG, "setPreferredDeviceForCapturePreset($preset) failed: ${t.message}")
+        }
+    }
+
+    private fun clearPreferredInputForPreset(preset: Int) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        try {
+            val method = AudioManager::class.java.getMethod(
+                "clearPreferredDevicesForCapturePreset",
+                Int::class.javaPrimitiveType
+            )
+            method.invoke(audioManager, preset)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun activateCommunicationDeviceAndSettle(device: AudioDeviceInfo) {
@@ -613,7 +815,7 @@ class BudsAudioUserService(private val hostContext: Context) : IBudsAudioService
                 AudioFormat.ENCODING_PCM_16BIT
             ).coerceAtLeast(1280)
 
-            val track = AudioTrack.Builder()
+            val trackBuilder = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
@@ -629,7 +831,10 @@ class BudsAudioUserService(private val hostContext: Context) : IBudsAudioService
                 )
                 .setBufferSizeInBytes(bufBytes)
                 .setTransferMode(AudioTrack.MODE_STATIC)
-                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                trackBuilder.setContext(fakeContext)
+            }
+            val track = trackBuilder.build()
 
             val silence = ByteArray(bufBytes)
             track.write(silence, 0, silence.size)
@@ -663,7 +868,7 @@ class BudsAudioUserService(private val hostContext: Context) : IBudsAudioService
                 val env = sin(PI * i / samples).toFloat()
                 pcm[i] = (sin(2.0 * PI * 880.0 * i / sr) * env * 4500.0).toInt().toShort()
             }
-            val track = AudioTrack.Builder()
+            val trackBuilder = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
@@ -679,7 +884,10 @@ class BudsAudioUserService(private val hostContext: Context) : IBudsAudioService
                 )
                 .setBufferSizeInBytes(pcm.size * 2)
                 .setTransferMode(AudioTrack.MODE_STATIC)
-                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                trackBuilder.setContext(fakeContext)
+            }
+            val track = trackBuilder.build()
             track.write(pcm, 0, pcm.size)
             track.play()
             Thread {

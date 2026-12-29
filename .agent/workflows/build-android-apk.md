@@ -30,7 +30,7 @@ Pop-Location
 
 ## 3. Build Sideloadable Android APK (`android-arm64`)
 ```powershell
-dotnet build GalaxyBudsClient.Android/GalaxyBudsClient.Android.csproj -c Debug -r android-arm64 -p:IsAndroid=true -p:AndroidPackageFormat=apk
+dotnet build GalaxyBudsClient.Android/GalaxyBudsClient.Android.csproj -c Debug -r android-arm64 -p:IsAndroid=true -p:AndroidPackageFormat=apk -p:EmbedAssembliesIntoApk=true
 ```
 The signed debug APK is emitted under:
 `GalaxyBudsClient.Android/bin/Debug/net11.0-android37.0/android-arm64/*-Signed.apk`

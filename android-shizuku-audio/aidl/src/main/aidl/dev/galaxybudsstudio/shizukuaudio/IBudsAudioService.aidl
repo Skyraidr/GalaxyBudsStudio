@@ -46,5 +46,7 @@ interface IBudsAudioService {
     int getStatusFlags(out int[] outStatus12);
     void notifyCellularCallState(int callState);
     boolean setAbsoluteVolumeEnabled(boolean enabled);
+    int attachSharedPcmRing(in android.os.Bundle sharedRingBundle, int sampleRateHz);
+    void setExternalFeederActive(boolean active);
     void destroy();
 }

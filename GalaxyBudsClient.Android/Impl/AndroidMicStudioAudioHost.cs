@@ -4,6 +4,7 @@ using Android.Content;
 using Android.Runtime;
 using GalaxyBudsClient.Platform.Interfaces;
 using GalaxyBudsClient.Platform.Model;
+using Java.Interop;
 using Serilog;
 
 namespace GalaxyBudsClient.Android.Impl;
@@ -44,15 +45,16 @@ public sealed class AndroidMicStudioAudioHost : IAndroidMicStudioHost
             _initialized = true;
             try
             {
-                var localClass = JNIEnv.FindClass(FacadeClassName);
-                if (localClass == IntPtr.Zero)
+                // In .NET for Android, JNIEnv.FindClass returns an internally cached GlobalRef;
+                // never pass it to DeleteLocalRef or DeleteGlobalRef.
+                var foundClass = JNIEnv.FindClass(FacadeClassName);
+                if (foundClass == IntPtr.Zero)
                 {
                     Log.Warning("AndroidMicStudioAudioHost: {Class} not packaged in APK", FacadeClassName);
                     return false;
                 }
 
-                _facadeClass = JNIEnv.NewGlobalRef(localClass);
-                JNIEnv.DeleteLocalRef(localClass);
+                _facadeClass = foundClass;
 
                 var getInstance = JNIEnv.GetStaticMethodID(
                     _facadeClass,
@@ -68,7 +70,7 @@ public sealed class AndroidMicStudioAudioHost : IAndroidMicStudioHost
                 }
 
                 _facadeInstance = JNIEnv.NewGlobalRef(localObj);
-                JNIEnv.DeleteLocalRef(localObj);
+                SafeDeleteLocalRef(localObj);
                 _available = true;
                 Log.Information("AndroidMicStudioAudioHost: Connected to Kotlin BudsAudioBridgeFacade");
                 return true;
@@ -235,7 +237,7 @@ public sealed class AndroidMicStudioAudioHost : IAndroidMicStudioHost
         }
         finally
         {
-            if (eqArr != IntPtr.Zero) JNIEnv.DeleteLocalRef(eqArr);
+            SafeDeleteLocalRef(eqArr);
         }
     }
 
@@ -259,7 +261,7 @@ public sealed class AndroidMicStudioAudioHost : IAndroidMicStudioHost
         }
         finally
         {
-            if (jPath != IntPtr.Zero) JNIEnv.DeleteLocalRef(jPath);
+            SafeDeleteLocalRef(jPath);
         }
     }
 
@@ -307,7 +309,7 @@ public sealed class AndroidMicStudioAudioHost : IAndroidMicStudioHost
         }
         finally
         {
-            if (jArr != IntPtr.Zero) JNIEnv.DeleteLocalRef(jArr);
+            SafeDeleteLocalRef(jArr);
         }
     }
 
@@ -362,8 +364,12 @@ public sealed class AndroidMicStudioAudioHost : IAndroidMicStudioHost
             var btKind = flags[6] switch
             {
                 2 => sr >= 48_000 ? BluetoothMicProfileKind.Fullband48k : BluetoothMicProfileKind.LeAudio32k,
-                1 => sr <= 8_000 ? BluetoothMicProfileKind.HfpCvsd8k : BluetoothMicProfileKind.HfpMsbc16k,
-                _ => sr > 0 ? BluetoothMicProfileKind.HfpMsbc16k : BluetoothMicProfileKind.Unknown
+                1 => sr >= 32_000
+                    ? BluetoothMicProfileKind.LeAudio32k
+                    : (sr <= 8_000 ? BluetoothMicProfileKind.HfpCvsd8k : BluetoothMicProfileKind.HfpMsbc16k),
+                _ => sr >= 32_000
+                    ? BluetoothMicProfileKind.LeAudio32k
+                    : (sr > 0 ? BluetoothMicProfileKind.HfpMsbc16k : BluetoothMicProfileKind.Unknown)
             };
 
             var isRecording = CallBoolMethod("isLocalRecording");
@@ -394,7 +400,7 @@ public sealed class AndroidMicStudioAudioHost : IAndroidMicStudioHost
         }
         finally
         {
-            if (jFlags != IntPtr.Zero) JNIEnv.DeleteLocalRef(jFlags);
+            SafeDeleteLocalRef(jFlags);
         }
     }
 
@@ -403,6 +409,10 @@ public sealed class AndroidMicStudioAudioHost : IAndroidMicStudioHost
     public bool OpenShizukuAppOrGuide() => CallBoolMethod("openShizukuOrSettings");
 
     public bool OpenAuracastSettings() => CallBoolMethod("openAuracastSettings");
+
+    public bool IsConcurrentCaptureServiceEnabled() => CallBoolMethod("isConcurrentCaptureServiceEnabled");
+
+    public bool OpenConcurrentCaptureSettings() => CallBoolMethod("openAccessibilitySettings");
 
     public string? StartLocalRecording()
     {
@@ -414,17 +424,21 @@ public sealed class AndroidMicStudioAudioHost : IAndroidMicStudioHost
     public string? StopLocalRecording(bool exportM4a = true)
     {
         if (!EnsureFacadeInitialized()) return null;
+        IntPtr jStr = IntPtr.Zero;
         try
         {
             var mid = JNIEnv.GetMethodID(_facadeClass, "stopLocalRecording", "(Z)Ljava/lang/String;");
-            var jStr = JNIEnv.CallObjectMethod(_facadeInstance, mid, new JValue[] { new(exportM4a) });
-            var res = JNIEnv.GetString(jStr, JniHandleOwnership.TransferLocalRef);
-            return res;
+            jStr = JNIEnv.CallObjectMethod(_facadeInstance, mid, new JValue[] { new(exportM4a) });
+            return jStr != IntPtr.Zero ? JNIEnv.GetString(jStr, JniHandleOwnership.DoNotTransfer) : null;
         }
         catch (Exception ex)
         {
             Log.Warning(ex, "AndroidMicStudioAudioHost: StopLocalRecording failed");
             return null;
+        }
+        finally
+        {
+            SafeDeleteLocalRef(jStr);
         }
     }
 
@@ -496,16 +510,21 @@ public sealed class AndroidMicStudioAudioHost : IAndroidMicStudioHost
     private string? CallStringMethod(string name)
     {
         if (!EnsureFacadeInitialized()) return null;
+        IntPtr jStr = IntPtr.Zero;
         try
         {
             var mid = JNIEnv.GetMethodID(_facadeClass, name, "()Ljava/lang/String;");
-            var jStr = JNIEnv.CallObjectMethod(_facadeInstance, mid);
-            return JNIEnv.GetString(jStr, JniHandleOwnership.TransferLocalRef);
+            jStr = JNIEnv.CallObjectMethod(_facadeInstance, mid);
+            return jStr != IntPtr.Zero ? JNIEnv.GetString(jStr, JniHandleOwnership.DoNotTransfer) : null;
         }
         catch (Exception ex)
         {
             Log.Debug(ex, "AndroidMicStudioAudioHost: {Method} failed", name);
             return null;
+        }
+        finally
+        {
+            SafeDeleteLocalRef(jStr);
         }
     }
 
@@ -526,7 +545,15 @@ public sealed class AndroidMicStudioAudioHost : IAndroidMicStudioHost
         }
         finally
         {
-            if (jArr != IntPtr.Zero) JNIEnv.DeleteLocalRef(jArr);
+            SafeDeleteLocalRef(jArr);
+        }
+    }
+
+    private static void SafeDeleteLocalRef(IntPtr handle)
+    {
+        if (handle != IntPtr.Zero)
+        {
+            JNIEnv.DeleteLocalRef(handle);
         }
     }
 
@@ -547,11 +574,7 @@ public sealed class AndroidMicStudioAudioHost : IAndroidMicStudioHost
                 JNIEnv.DeleteGlobalRef(_facadeInstance);
                 _facadeInstance = IntPtr.Zero;
             }
-            if (_facadeClass != IntPtr.Zero)
-            {
-                JNIEnv.DeleteGlobalRef(_facadeClass);
-                _facadeClass = IntPtr.Zero;
-            }
+            _facadeClass = IntPtr.Zero;
         }
     }
 }

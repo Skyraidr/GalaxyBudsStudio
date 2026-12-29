@@ -24,6 +24,9 @@ public partial class TouchActionEditorDialogViewModel : ViewModelBase
         action ??= new CustomAction(Event.None);
             
         ActionMode = action.Action;
+        IsEventParameterEditable = ActionMode == CustomActions.Event;
+        IsPathParameterEditable = ActionMode == CustomActions.RunExternalProgram;
+        IsHotkeyParameterEditable = ActionMode == CustomActions.TriggerHotkey;
         switch (ActionMode)
         {
             case CustomActions.Event:
@@ -64,12 +67,15 @@ public partial class TouchActionEditorDialogViewModel : ViewModelBase
         });
     }
 
+    public double DialogMinWidth => PlatformUtils.IsAndroid ? 260 : 400;
+
     public IEnumerable<Event> EventSource =>
         EventExtensions.GetValues()
             .Where(EventDispatcher.CheckDeviceSupport)
             .Where(EventDispatcher.CheckTouchOptionEligibility);
-    public string InfoBoxMessage => Strings.CactNoticeContentP1 + "\n" + 
-                                    Strings.CactNoticeContentP2;
+    public string InfoBoxMessage => PlatformUtils.IsAndroid
+        ? Strings.CactNoticeContentP1 + "\nOn Android, earbud actions such as Pre-Warm Mic Studio run while Galaxy Buds Studio is connected."
+        : Strings.CactNoticeContentP1 + "\n" + Strings.CactNoticeContentP2;
 
     public CustomAction? Action => VerifyAndMakeAction();
 

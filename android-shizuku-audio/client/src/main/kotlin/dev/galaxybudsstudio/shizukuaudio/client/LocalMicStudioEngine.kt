@@ -22,6 +22,7 @@ import android.os.Process
 import android.util.Log
 import dev.galaxybudsstudio.shizukuaudio.dsp.DspParamPacket
 import dev.galaxybudsstudio.shizukuaudio.dsp.NativeBudsDsp
+import dev.galaxybudsstudio.shizukuaudio.dsp.SharedPcmRingBuffer
 import java.io.File
 import java.io.FileInputStream
 import java.io.RandomAccessFile
@@ -55,6 +56,9 @@ class LocalMicStudioEngine(private val context: Context) {
     companion object {
         private const val TAG = "LocalMicStudioEngine"
         private const val BT_SETTLE_MS = 500L
+        private const val BT_SCO_SETTLE_MS = 150L
+        private const val ZERO_PCM_STALL_BLOCKS = 75 // ~1.5 s of continuous 20 ms all-zero blocks after verified audio
+        private const val MAX_MIDSTREAM_RECOVERIES = 4
         private const val RECORDINGS_DIR = "mic_studio_recordings"
     }
 
@@ -65,15 +69,31 @@ class LocalMicStudioEngine(private val context: Context) {
     private val monitorEnabled = AtomicBoolean(false)
     private val pcmVerified = AtomicBoolean(false)
     private val fallbackToRnnoise = AtomicBoolean(false)
+    private val btLinkWarmed = AtomicBoolean(false)
+    private val keepLinkWarmOnStop = AtomicBoolean(false)
+    private val stickyScoFallback = AtomicBoolean(false)
     private val activeSampleRateHz = AtomicInteger(16_000)
     private val btTransportKind = AtomicInteger(0) // 0=unknown, 1=SCO 16k, 2=LE Audio
     private val activeTier = AtomicInteger(0)
+    private val hotswapCount = AtomicInteger(0)
 
     @Volatile
     private var forceClassicSco: Boolean = false
 
     @Volatile
     private var modelPath: String? = null
+
+    @Volatile
+    private var sharedOutputRing: SharedPcmRingBuffer? = null
+
+    @Volatile
+    private var lockedSampleRateHz: Int = 0
+
+    @Volatile
+    private var captureSourceOverride: Int = MediaRecorder.AudioSource.VOICE_COMMUNICATION
+
+    private val preWarmChimePending = AtomicBoolean(false)
+    private val activeSessionId = AtomicInteger(0)
 
     @Volatile
     private var lastParams = DspParamPacket()
@@ -96,6 +116,7 @@ class LocalMicStudioEngine(private val context: Context) {
     private var activeWavDataBytes: Long = 0L
 
     private var captureThread: Thread? = null
+    private var preWarmThread: Thread? = null
     private var playbackThread: Thread? = null
     private var primerTrack: AudioTrack? = null
     private var monitorTrack: AudioTrack? = null
@@ -103,27 +124,106 @@ class LocalMicStudioEngine(private val context: Context) {
     val isRunning: Boolean get() = running.get()
     val isRecordingMemo: Boolean get() = recordingMemo.get()
     val isPcmVerified: Boolean get() = pcmVerified.get()
+    val isBtLinkWarmed: Boolean get() = btLinkWarmed.get()
     val isFallbackToRnnoise: Boolean get() = fallbackToRnnoise.get()
     val sampleRateHz: Int get() = activeSampleRateHz.get()
     val transportKind: Int get() = btTransportKind.get()
     val tier: Int get() = activeTier.get()
+    val activeAudioSessionId: Int get() = activeSessionId.get()
+    val hotswapRecoveries: Int get() = hotswapCount.get()
+
+    fun armPreWarmChime() {
+        preWarmChimePending.set(true)
+    }
+
+    fun resetStickyScoFallback() {
+        stickyScoFallback.set(false)
+    }
+
+    /**
+     * Non-blocking Pre-Warm: brings up the Bluetooth SCO / LE Audio communication link + silent
+     * primer and plays a gentle confirmation chime WITHOUT opening an `AudioRecord` yet.
+     *
+     * This prevents OEM apps like Samsung Voice Recorder from rejecting recording with
+     * "another app is using the microphone" while ensuring 0 ms BT radio handshake latency
+     * the instant recording begins.
+     */
+    fun preWarmBluetoothLinkOnly(): Boolean {
+        if (running.get()) {
+            playPreWarmChime()
+            return true
+        }
+        val existing = preWarmThread
+        if (existing != null && existing.isAlive) {
+            return true
+        }
+        val t = Thread({
+            try {
+                val useSco = forceClassicSco || stickyScoFallback.get() || isLeAudioSuspendedBySystem()
+                val chosen = activateBluetoothRouting(forceScoOverride = useSco)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    startSilentPrimer()
+                }
+                if (chosen != null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                    btLinkWarmed.set(true)
+                    Log.i(TAG, "BT comm link pre-warmed (non-blocking, transport=${btTransportKind.get()}) -> playing confirmation chime")
+                    playPreWarmChime()
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "preWarmBluetoothLinkOnly failed: ${t.message}")
+            } finally {
+                preWarmThread = null
+            }
+        }, "BudsBtLinkPreWarm")
+        preWarmThread = t
+        t.start()
+        return true
+    }
+
+    /**
+     * Closes the active `AudioRecord` immediately when an external recorder stops while keeping
+     * the Bluetooth communication link + silent primer warm during the Grace Period so back-to-back
+     * clips in Samsung Voice Recorder never hit "another app is using the microphone".
+     */
+    fun pauseCaptureKeepLinkWarm() {
+        if (!running.get()) return
+        stopMemoRecording(exportM4a = false)
+        keepLinkWarmOnStop.set(true)
+        running.set(false)
+        try {
+            captureThread?.join(1500L)
+        } catch (_: InterruptedException) {
+        }
+        captureThread = null
+        pcmVerified.set(false)
+    }
 
     fun setOptions(forceClassicSco: Boolean, monitorEnabled: Boolean) {
         this.forceClassicSco = forceClassicSco
         this.monitorEnabled.set(monitorEnabled)
     }
 
+    fun setSharedOutputRing(
+        ring: SharedPcmRingBuffer?,
+        lockedSampleRateHz: Int = 0,
+        captureSource: Int = MediaRecorder.AudioSource.VOICE_COMMUNICATION
+    ) {
+        this.sharedOutputRing = ring
+        this.lockedSampleRateHz = lockedSampleRateHz
+        this.captureSourceOverride = captureSource
+    }
+
     fun updateParams(packet: DspParamPacket): Int {
         lastParams = packet
         activeTier.set(packet.engineTier)
         val h = dspHandle.get()
-        return if (h > 0L) packet.applyTo(h) else NativeBudsDsp.STATUS_OK
+        return if (h != 0L) packet.applyTo(h) else NativeBudsDsp.STATUS_OK
     }
 
     fun loadGtcrnModel(path: String?): Boolean {
         modelPath = path
         val h = dspHandle.get()
-        if (h <= 0L || !NativeBudsDsp.isLibraryLoaded) {
+        if (h == 0L || !NativeBudsDsp.isLibraryLoaded) {
             fallbackToRnnoise.set(path.isNullOrBlank())
             return false
         }
@@ -135,12 +235,17 @@ class LocalMicStudioEngine(private val context: Context) {
     fun readMeters(outMeters73: FloatArray): Int {
         if (outMeters73.size < NativeBudsDsp.METER_FLOAT_COUNT) return -3
         val h = dspHandle.get()
-        if (h <= 0L || !NativeBudsDsp.isLibraryLoaded) return -1
+        if (h == 0L || !NativeBudsDsp.isLibraryLoaded) return -1
         return NativeBudsDsp.nativeReadMeters(h, outMeters73)
     }
 
     fun start(sampleRateHz: Int = 16_000, engineTier: Int = lastParams.engineTier): Boolean {
         if (running.get()) return true
+        keepLinkWarmOnStop.set(false)
+        try {
+            preWarmThread?.join(1500L)
+        } catch (_: InterruptedException) {
+        }
         val sr = normalizeRate(sampleRateHz)
         activeSampleRateHz.set(sr)
         activeTier.set(engineTier)
@@ -159,8 +264,16 @@ class LocalMicStudioEngine(private val context: Context) {
     }
 
     fun stop() {
+        keepLinkWarmOnStop.set(false)
+        btLinkWarmed.set(false)
         stopMemoRecording(exportM4a = false)
         running.set(false)
+        preWarmThread?.interrupt()
+        try {
+            preWarmThread?.join(500L)
+        } catch (_: InterruptedException) {
+        }
+        preWarmThread = null
         stopSilentPrimer()
         stopMonitorTrack()
         try {
@@ -331,7 +444,7 @@ class LocalMicStudioEngine(private val context: Context) {
         stop()
         stopPlayback()
         val h = dspHandle.getAndSet(0L)
-        if (h > 0L && NativeBudsDsp.isLibraryLoaded) {
+        if (h != 0L && NativeBudsDsp.isLibraryLoaded) {
             NativeBudsDsp.nativeDestroy(h)
         }
     }
@@ -340,87 +453,257 @@ class LocalMicStudioEngine(private val context: Context) {
     private fun runLocalCaptureLoop(sampleRateHz: Int) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         var recorder: AudioRecord? = null
+        val sawScoDrop = AtomicBoolean(false)
+        val scoReconnected = AtomicBoolean(false)
+        val scoStateReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                val state = intent?.getIntExtra(AudioManager.EXTRA_SCO_AUDIO_STATE, -1) ?: return
+                if (state == AudioManager.SCO_AUDIO_STATE_DISCONNECTED) {
+                    sawScoDrop.set(true)
+                } else if (state == AudioManager.SCO_AUDIO_STATE_CONNECTED && sawScoDrop.getAndSet(false)) {
+                    Log.i(TAG, "BT SCO reconnected mid-session -> scheduling AudioRecord recovery")
+                    scoReconnected.set(true)
+                }
+            }
+        }
+        var receiverRegistered = false
         try {
-            val preferredBt = activateBluetoothRouting()
-            val minBuf = AudioRecord.getMinBufferSize(
-                sampleRateHz,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(1280)
-
-            recorder = AudioRecord.Builder()
-                .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(sampleRateHz)
-                        .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
-                        .build()
-                )
-                .setBufferSizeInBytes(minBuf * 2)
-                .build()
-
-            if (preferredBt != null) {
-                recorder.setPreferredDevice(preferredBt)
-            }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                startSilentPrimer()
-            }
-
-            // Pre-allocated direct ByteBuffers -> zero GC allocations in real-time audio loop
-            val blockSamples = (sampleRateHz / 50).coerceAtLeast(160)
-            val blockBytes = blockSamples * 2
-            val inDirect = ByteBuffer.allocateDirect(blockBytes).order(ByteOrder.nativeOrder())
-            val outDirect = ByteBuffer.allocateDirect(blockBytes).order(ByteOrder.nativeOrder())
-            val fileScratch = ByteArray(blockBytes)
-
-            recorder.startRecording()
-
-            while (running.get()) {
-                inDirect.clear()
-                val bytesRead = recorder.read(inDirect, blockBytes, AudioRecord.READ_BLOCKING)
-                if (bytesRead <= 0) continue
-                val frames = bytesRead / 2
-
-                if (!pcmVerified.get() && hasNonZeroPcm16(inDirect, frames)) {
-                    pcmVerified.set(true)
-                }
-
-                val h = dspHandle.get()
-                val outSamples = if (h > 0L && NativeBudsDsp.isLibraryLoaded) {
-                    NativeBudsDsp.nativeProcessDirectInt16(h, inDirect, outDirect, frames)
+            try {
+                @Suppress("DEPRECATION")
+                val filter = IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    context.registerReceiver(scoStateReceiver, filter, Context.RECEIVER_EXPORTED)
                 } else {
-                    outDirect.clear()
-                    inDirect.position(0)
-                    inDirect.limit(frames * 2)
-                    outDirect.put(inDirect)
-                    frames
+                    context.registerReceiver(scoStateReceiver, filter)
+                }
+                receiverRegistered = true
+            } catch (_: Throwable) {
+            }
+
+            var forceScoForRun = forceClassicSco || stickyScoFallback.get() || isLeAudioSuspendedBySystem()
+            if (!forceClassicSco && forceScoForRun) {
+                val reason = if (stickyScoFallback.get()) "sticky session SCO preference" else "LeAudioSuspended/BleSuspended=true"
+                Log.i(TAG, "Using Classic BT SCO (16 kHz) immediately ($reason)")
+            }
+
+            var recoveryAttempt = 0
+            while (running.get() && recoveryAttempt <= MAX_MIDSTREAM_RECOVERIES) {
+                val preferredBt = if (recoveryAttempt == 0 && btLinkWarmed.get() && isWarmCommDeviceReady(forceScoForRun)) {
+                    Log.i(TAG, "BT comm link already pre-warmed -> skipping handshake for instant capture")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) audioManager.communicationDevice else null
+                } else {
+                    activateBluetoothRouting(forceScoOverride = forceScoForRun)
+                }
+                val targetType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    preferredBt?.type ?: audioManager.communicationDevice?.type
+                } else {
+                    null
+                }
+                val btInputDevice = selectBluetoothInputDevice(preferDeviceType = targetType, forceScoOverride = forceScoForRun)
+                val targetSr = when {
+                    lockedSampleRateHz > 0 -> normalizeRate(lockedSampleRateHz)
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        preferredBt?.type == AudioDeviceInfo.TYPE_BLE_HEADSET &&
+                        !forceScoForRun -> 32_000
+                    else -> sampleRateHz
                 }
 
-                if (outSamples > 0) {
-                    val outBytes = outSamples * 2
-                    if (monitorEnabled.get()) {
-                        val mt = ensureMonitorTrack(sampleRateHz)
-                        outDirect.position(0)
-                        outDirect.limit(outBytes)
-                        mt?.write(outDirect, outBytes, AudioTrack.WRITE_NON_BLOCKING)
-                    } else if (monitorTrack != null) {
-                        stopMonitorTrack()
-                    }
+                var effectiveSr = targetSr
+                var minBuf = AudioRecord.getMinBufferSize(
+                    effectiveSr,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                if (minBuf <= 0 && effectiveSr != 16_000) {
+                    effectiveSr = 16_000
+                    minBuf = AudioRecord.getMinBufferSize(
+                        effectiveSr,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT
+                    )
+                }
+                minBuf = minBuf.coerceAtLeast(1280)
 
-                    val raf = activeWavFile
-                    if (recordingMemo.get() && raf != null && outBytes <= fileScratch.size) {
-                        outDirect.position(0)
-                        outDirect.get(fileScratch, 0, outBytes)
-                        raf.write(fileScratch, 0, outBytes)
-                        activeWavDataBytes += outBytes.toLong()
+                fun buildRecorder(sr: Int, bufBytes: Int): AudioRecord {
+                    val b = AudioRecord.Builder()
+                        .setAudioSource(captureSourceOverride)
+                        .setAudioFormat(
+                            AudioFormat.Builder()
+                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .setSampleRate(sr)
+                                .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                                .build()
+                        )
+                        .setBufferSizeInBytes(bufBytes)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        b.setPrivacySensitive(false)
+                    }
+                    return b.build()
+                }
+
+                recorder = try {
+                    buildRecorder(effectiveSr, minBuf * 2)
+                } catch (t: Throwable) {
+                    if (effectiveSr != 16_000) {
+                        Log.w(TAG, "32 kHz LE Audio capture rejected (${t.message}), falling back to 16 kHz")
+                        effectiveSr = 16_000
+                        minBuf = AudioRecord.getMinBufferSize(
+                            effectiveSr,
+                            AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT
+                        ).coerceAtLeast(1280)
+                        buildRecorder(effectiveSr, minBuf * 2)
+                    } else {
+                        throw t
                     }
                 }
+
+                activeSessionId.set(recorder.audioSessionId)
+
+                if (effectiveSr != activeSampleRateHz.get()) {
+                    activeSampleRateHz.set(effectiveSr)
+                    ensureDspHandle(effectiveSr, activeTier.get(), modelPath)
+                }
+
+                if (btInputDevice != null) {
+                    recorder.setPreferredDevice(btInputDevice)
+                } else if (preferredBt != null) {
+                    recorder.setPreferredDevice(preferredBt)
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && primerTrack == null) {
+                    startSilentPrimer()
+                }
+
+                // Pre-allocated direct ByteBuffers -> zero GC allocations in real-time audio loop
+                val blockSamples = (effectiveSr / 50).coerceAtLeast(160)
+                val blockBytes = blockSamples * 2
+                val inDirect = ByteBuffer.allocateDirect(blockBytes).order(ByteOrder.nativeOrder())
+                val outDirect = ByteBuffer.allocateDirect(blockBytes).order(ByteOrder.nativeOrder())
+                val fileScratch = ByteArray(blockBytes)
+
+                sawScoDrop.set(false)
+                scoReconnected.set(false)
+                recorder.startRecording()
+                val captureStartedAtMs = System.currentTimeMillis()
+                var needReopen = false
+                var consecutiveZeroBlocks = 0
+
+                while (running.get()) {
+                    if (scoReconnected.getAndSet(false)) {
+                        Log.i(TAG, "SCO reconnected during active capture -> reopening AudioRecord")
+                        needReopen = true
+                        break
+                    }
+
+                    inDirect.clear()
+                    val bytesRead = recorder.read(inDirect, blockBytes, AudioRecord.READ_BLOCKING)
+                    if (bytesRead < 0) {
+                        Log.w(TAG, "AudioRecord.read returned error=$bytesRead -> reopening capture")
+                        needReopen = true
+                        break
+                    }
+                    if (bytesRead == 0) continue
+                    val frames = bytesRead / 2
+                    val nonZero = hasNonZeroPcm16(inDirect, frames)
+
+                    if (nonZero) {
+                        consecutiveZeroBlocks = 0
+                        if (!pcmVerified.getAndSet(true) && preWarmChimePending.getAndSet(false)) {
+                            playPreWarmChime()
+                        }
+                    } else {
+                        consecutiveZeroBlocks++
+                        if (!pcmVerified.get() &&
+                            !forceScoForRun &&
+                            recoveryAttempt == 0 &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                            btTransportKind.get() == 2 &&
+                            System.currentTimeMillis() - captureStartedAtMs >= 800L
+                        ) {
+                            Log.w(TAG, "BLE_HEADSET produced 0 non-zero PCM after 800 ms (LE Audio suspended/unavailable) -> failing over to Classic BT SCO (16 kHz, sticky for session)")
+                            stickyScoFallback.set(true)
+                            forceScoForRun = true
+                            needReopen = true
+                            break
+                        }
+                        if (pcmVerified.get() &&
+                            consecutiveZeroBlocks >= ZERO_PCM_STALL_BLOCKS &&
+                            recoveryAttempt < MAX_MIDSTREAM_RECOVERIES
+                        ) {
+                            Log.w(TAG, "Mid-stream zero-PCM stall ($consecutiveZeroBlocks blocks) detected -> reopening BT capture")
+                            needReopen = true
+                            break
+                        }
+                    }
+
+                    val h = dspHandle.get()
+                    val outSamples = if (h != 0L && NativeBudsDsp.isLibraryLoaded) {
+                        NativeBudsDsp.nativeProcessDirectInt16(h, inDirect, outDirect, frames)
+                    } else {
+                        outDirect.clear()
+                        inDirect.position(0)
+                        inDirect.limit(frames * 2)
+                        outDirect.put(inDirect)
+                        frames
+                    }
+
+                    if (outSamples > 0) {
+                        val outBytes = outSamples * 2
+                        val ring = sharedOutputRing
+                        if (ring != null) {
+                            ring.write(outDirect, outBytes)
+                        }
+                        if (monitorEnabled.get()) {
+                            val mt = ensureMonitorTrack(effectiveSr)
+                            outDirect.position(0)
+                            outDirect.limit(outBytes)
+                            mt?.write(outDirect, outBytes, AudioTrack.WRITE_NON_BLOCKING)
+                        } else if (monitorTrack != null) {
+                            stopMonitorTrack()
+                        }
+
+                        val raf = activeWavFile
+                        if (recordingMemo.get() && raf != null && outBytes <= fileScratch.size) {
+                            outDirect.position(0)
+                            outDirect.get(fileScratch, 0, outBytes)
+                            raf.write(fileScratch, 0, outBytes)
+                            activeWavDataBytes += outBytes.toLong()
+                        }
+                    }
+                }
+
+                if (needReopen && running.get() && recoveryAttempt < MAX_MIDSTREAM_RECOVERIES) {
+                    recoveryAttempt++
+                    hotswapCount.incrementAndGet()
+                    try {
+                        recorder.stop()
+                    } catch (_: Throwable) {
+                    }
+                    try {
+                        recorder.release()
+                    } catch (_: Throwable) {
+                    }
+                    recorder = null
+                    activeSessionId.set(0)
+                    stopSilentPrimer()
+                    btLinkWarmed.set(false)
+                    pcmVerified.set(false)
+                    continue
+                }
+                break
             }
         } catch (t: Throwable) {
             Log.e(TAG, "Local capture loop error: ${t.message}", t)
         } finally {
+            if (receiverRegistered) {
+                try {
+                    context.unregisterReceiver(scoStateReceiver)
+                } catch (_: Throwable) {
+                }
+            }
+            activeSessionId.set(0)
+            preWarmChimePending.set(false)
             try {
                 recorder?.stop()
             } catch (_: Throwable) {
@@ -429,19 +712,62 @@ class LocalMicStudioEngine(private val context: Context) {
                 recorder?.release()
             } catch (_: Throwable) {
             }
-            stopSilentPrimer()
             stopMonitorTrack()
-            releaseBluetoothRouting()
+            if (keepLinkWarmOnStop.getAndSet(false)) {
+                // Grace-period standby: keep BT comm link + silent primer warm so back-to-back clips
+                // open with 0 ms radio handshake without blocking Samsung Voice Recorder's mic check.
+                btLinkWarmed.set(true)
+            } else {
+                btLinkWarmed.set(false)
+                stopSilentPrimer()
+                releaseBluetoothRouting()
+            }
             running.set(false)
         }
     }
 
-    private fun activateBluetoothRouting(): AudioDeviceInfo? {
+    private fun isWarmCommDeviceReady(forceSco: Boolean): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return btLinkWarmed.get()
+        val active = audioManager.communicationDevice ?: return false
+        return if (forceSco) {
+            active.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+        } else {
+            active.type == AudioDeviceInfo.TYPE_BLE_HEADSET || active.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+        }
+    }
+
+    private fun isLeAudioSuspendedBySystem(): Boolean {
+        return try {
+            val le = audioManager.getParameters("LeAudioSuspended")
+            val ble = audioManager.getParameters("BleSuspended")
+            le.contains("true", ignoreCase = true) || ble.contains("true", ignoreCase = true)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun selectBluetoothInputDevice(
+        preferDeviceType: Int? = null,
+        forceScoOverride: Boolean = forceClassicSco
+    ): AudioDeviceInfo? {
+        val inputs = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+        val bleIn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
+        } else {
+            null
+        }
+        val scoIn = inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+        if (preferDeviceType == AudioDeviceInfo.TYPE_BLUETOOTH_SCO && scoIn != null) return scoIn
+        if (preferDeviceType == AudioDeviceInfo.TYPE_BLE_HEADSET && bleIn != null && !forceScoOverride) return bleIn
+        return if (forceScoOverride) (scoIn ?: bleIn) else (bleIn ?: scoIn)
+    }
+
+    private fun activateBluetoothRouting(forceScoOverride: Boolean = forceClassicSco): AudioDeviceInfo? {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val devices = audioManager.availableCommunicationDevices
             val ble = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
             val sco = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
-            val chosen = if (forceClassicSco) (sco ?: ble) else (ble ?: sco)
+            val chosen = if (forceScoOverride) (sco ?: ble) else (ble ?: sco)
             if (chosen != null) {
                 btTransportKind.set(if (chosen.type == AudioDeviceInfo.TYPE_BLE_HEADSET) 2 else 1)
                 val latch = CountDownLatch(1)
@@ -452,7 +778,8 @@ class LocalMicStudioEngine(private val context: Context) {
                     audioManager.addOnCommunicationDeviceChangedListener({ it.run() }, listener)
                     audioManager.setCommunicationDevice(chosen)
                     latch.await(1500L, TimeUnit.MILLISECONDS)
-                    Thread.sleep(BT_SETTLE_MS)
+                    val settleMs = if (chosen.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) BT_SCO_SETTLE_MS else BT_SETTLE_MS
+                    Thread.sleep(settleMs)
                 } catch (_: Throwable) {
                 } finally {
                     try {
@@ -494,6 +821,51 @@ class LocalMicStudioEngine(private val context: Context) {
             }
             return null
         }
+    }
+
+    private fun playPreWarmChime() {
+        Thread({
+            try {
+                val sr = 16_000
+                val samples = (sr * 0.065).toInt()
+                val pcm = ShortArray(samples)
+                for (i in 0 until samples) {
+                    val env = kotlin.math.sin(Math.PI * i / samples)
+                    val tone = kotlin.math.sin(2.0 * Math.PI * 880.0 * i / sr)
+                    pcm[i] = (tone * env * 2800.0).toInt().toShort()
+                }
+                val bytes = ByteArray(samples * 2)
+                ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(pcm)
+                val minBuf = AudioTrack.getMinBufferSize(
+                    sr,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(bytes.size)
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sr)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(minBuf)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+                track.write(bytes, 0, bytes.size)
+                track.play()
+                Thread.sleep(90L)
+                track.stop()
+                track.release()
+            } catch (_: Throwable) {
+            }
+        }, "BudsPreWarmChime").start()
     }
 
     private fun releaseBluetoothRouting() {
@@ -607,18 +979,22 @@ class LocalMicStudioEngine(private val context: Context) {
     }
 
     private fun ensureDspHandle(sr: Int, tier: Int, path: String?): Boolean {
-        if (!NativeBudsDsp.isLibraryLoaded) return false
+        if (!NativeBudsDsp.isLibraryLoaded) {
+            Log.w(TAG, "NativeBudsDsp failed to load: ${NativeBudsDsp.loadError}")
+            return false
+        }
         val existing = dspHandle.get()
-        if (existing > 0L) {
+        if (existing != 0L) {
             val rc = NativeBudsDsp.nativeReconfigure(existing, sr, tier, path)
             fallbackToRnnoise.set(rc == NativeBudsDsp.STATUS_FALLBACK_RNNOISE)
             lastParams.applyTo(existing)
             return true
         }
         val created = NativeBudsDsp.nativeCreate(sr, tier, path)
-        if (created <= 0L) return false
+        if (created == 0L) return false
         dspHandle.set(created)
         lastParams.applyTo(created)
+        Log.i(TAG, "NativeBudsDsp handle initialized (sr=$sr, tier=$tier, abi=${NativeBudsDsp.nativeAbiVersion()})")
         return true
     }
 

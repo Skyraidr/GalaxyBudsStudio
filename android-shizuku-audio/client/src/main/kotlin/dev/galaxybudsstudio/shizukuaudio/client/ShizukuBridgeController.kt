@@ -35,6 +35,9 @@ class ShizukuBridgeController(private val context: Context) {
     @Volatile
     private var bound: Boolean = false
 
+    @Volatile
+    private var bindingInFlight: Boolean = false
+
     private var bindLatch: CountDownLatch? = null
 
     private val userServiceArgs by lazy {
@@ -64,12 +67,14 @@ class ShizukuBridgeController(private val context: Context) {
                     Log.e(TAG, "UserService handshake failed: ${t.message}", t)
                 }
             }
+            bindingInFlight = false
             bindLatch?.countDown()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             service = null
             bound = false
+            bindingInFlight = false
             Log.i(TAG, "Disconnected from BudsAudioUserService")
         }
     }
@@ -89,19 +94,46 @@ class ShizukuBridgeController(private val context: Context) {
         }
     }
 
-    fun ensureBound(timeoutMs: Long = 3500L): Boolean {
+    fun preBindAsync() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || isBound || bindingInFlight) return
+        try {
+            if (Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                bindingInFlight = true
+                Shizuku.bindUserService(userServiceArgs, connection)
+            }
+        } catch (_: Throwable) {
+            bindingInFlight = false
+        }
+    }
+
+    fun ensureBound(timeoutMs: Long = 8000L): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
         if (isBound) return true
         return try {
             if (!Shizuku.pingBinder() || Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
                 return false
             }
+            // ServiceConnection.onServiceConnected is delivered on the Main Looper.
+            // Blocking the Main Looper on CountDownLatch.await() would deadlock until timeout and cause an ANR.
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                Log.w(TAG, "ensureBound() invoked on Main Looper — issuing non-blocking bindUserService")
+                if (!bindingInFlight) {
+                    bindingInFlight = true
+                    Shizuku.bindUserService(userServiceArgs, connection)
+                }
+                return isBound
+            }
             val latch = CountDownLatch(1)
             bindLatch = latch
-            Shizuku.bindUserService(userServiceArgs, connection)
+            if (!bindingInFlight) {
+                bindingInFlight = true
+                Shizuku.bindUserService(userServiceArgs, connection)
+            }
             latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+            if (!isBound) bindingInFlight = false
             isBound
         } catch (t: Throwable) {
+            bindingInFlight = false
             Log.e(TAG, "Failed to bind Shizuku UserService: ${t.message}", t)
             false
         }
@@ -217,6 +249,26 @@ class ShizukuBridgeController(private val context: Context) {
             service?.setAbsoluteVolumeEnabled(enabled) == true
         } catch (_: Throwable) {
             false
+        }
+    }
+
+    fun attachSharedPcmRing(
+        ring: dev.galaxybudsstudio.shizukuaudio.dsp.SharedPcmRingBuffer,
+        sampleRateHz: Int
+    ): Boolean {
+        if (!ensureBound()) return false
+        return try {
+            service?.attachSharedPcmRing(ring.toBundle(), sampleRateHz) == NativeBudsDsp.STATUS_OK
+        } catch (t: Throwable) {
+            Log.w(TAG, "attachSharedPcmRing failed: ${t.message}")
+            false
+        }
+    }
+
+    fun setExternalFeederActive(active: Boolean) {
+        try {
+            service?.setExternalFeederActive(active)
+        } catch (_: Throwable) {
         }
     }
 

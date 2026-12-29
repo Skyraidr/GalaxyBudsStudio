@@ -39,12 +39,18 @@ public class SettingsComboBoxItem : SettingsSymbolItem
         _toolButton.Click += OnToolButtonClick;
         
         IsClickEnabled = false;
-        Footer = new StackPanel
+        _comboBox.HorizontalAlignment = HorizontalAlignment.Stretch;
+        Grid.SetColumn(_comboBox, 0);
+        Grid.SetColumn(_toolButton, 1);
+        _toolButton.Margin = new Thickness(4, 0, 0, 0);
+        var footerGrid = new Grid
         {
-            Spacing = 4,
-            Orientation = Orientation.Horizontal,
-            Children = { _comboBox, _toolButton }
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            HorizontalAlignment = HorizontalAlignment.Stretch
         };
+        footerGrid.Children.Add(_comboBox);
+        footerGrid.Children.Add(_toolButton);
+        Footer = footerGrid;
     }
 
     private readonly Button _toolButton;

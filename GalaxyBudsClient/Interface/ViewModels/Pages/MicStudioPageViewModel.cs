@@ -63,6 +63,7 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
     private readonly DispatcherTimer? _telemetryTimer;
     private bool _syncingFromSettings;
     private bool _wizardAutoPrompted;
+    private int _androidCapPollCounter;
     private bool _disposed;
 
     public MicStudioPageViewModel()
@@ -149,13 +150,21 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
     public bool IsHostSupported => _audioHost.IsSupported;
     public bool IsAndroidHost => _androidHost != null;
     public bool IsDesktopHost => _androidHost == null;
+    public double ComboBoxMaxWidth => IsAndroidHost ? 265.0 : 360.0;
     public bool ShowDesktopNoVirtualCableBanner => IsDesktopHost && !HasVirtualCableDetected;
     public bool IsProfileWatcherSupported => _profileWatcher.IsSupported;
+    public string AutoProfilesTitle => IsAndroidHost ? "Android Per-App Auto-Profiles" : "Windows Per-App Auto-Profiles";
+    public string AutoProfilesDescription => IsAndroidHost
+        ? "Monitors foreground apps (UsageStatsManager) and active mic sessions (AudioRecordingCallback) to switch ANC and Mic Studio automatically"
+        : "Monitors foreground apps (SetWinEventHook) and background mic sessions (IAudioSessionManager2) to switch ANC, optional EQ, and Mic Studio automatically";
+    public string ProcessPlaceholderText => IsAndroidHost
+        ? "Package (e.g. com.discord)"
+        : "Process (e.g. Discord.exe)";
 
     public ObservableCollection<AndroidRoutingModeChoice> AndroidRoutingModeChoices { get; } =
     [
-        new(AndroidMicRoutingMode.Tier0Local, "Tier 0 — Local Mic Studio (No Shizuku, API 24+)"),
-        new(AndroidMicRoutingMode.Tier1NonCallHybrid, "Tier 1 — Shizuku Non-Call Hybrid Boost (Default, API 33+)")
+        new(AndroidMicRoutingMode.Tier0Local, "Tier 0 — Local Mic Studio (No Shizuku)"),
+        new(AndroidMicRoutingMode.Tier1NonCallHybrid, "Tier 1 — Shizuku Non-Call Hybrid Boost")
     ];
 
     public ObservableCollection<AndroidA2dpCodecChoice> AndroidA2dpCodecChoices { get; } =
@@ -176,8 +185,8 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
 
     public ObservableCollection<MicTierOption> TierOptions { get; } =
     [
-        new(0, "Tier 1 — RNNoise (Default, < 22 ms Low Latency)", "Pure-Rust nnnoiseless (48 kHz, 10 ms hop, embedded BSD-3 weights)."),
-        new(1, "Tier 2 — GTCRN (16 kHz HFP & Mobile Quality)", "Streaming ONNX model (external MIT weights). Falls back to RNNoise if weights/runtime are absent."),
+        new(0, "Tier 1 — RNNoise (< 22 ms Low Latency)", "Pure-Rust nnnoiseless (48 kHz, 10 ms hop, embedded BSD-3 weights)."),
+        new(1, "Tier 2 — GTCRN (16 kHz HFP / Mobile)", "Streaming ONNX model (external MIT weights). Falls back to RNNoise if weights/runtime are absent."),
         new(2, "Tier 3 — DeepFilterNet3_ll (Desktop Optional)", "Zero-lookahead 48 kHz studio slot (user-supplied external weights with license prompt).")
     ];
 
@@ -376,7 +385,13 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
         IsShizukuReady = caps.SupportsShizukuAudioPolicy && caps.ShizukuState == AndroidShizukuState.Ready;
         CanRequestShizukuPermission = caps.SupportsShizukuAudioPolicy &&
                                       caps.ShizukuState == AndroidShizukuState.PermissionDenied;
-        ShizukuStatusLabel = FormatShizukuState(caps.ShizukuState, caps.SupportsShizukuAudioPolicy);
+        IsConcurrentCaptureEnabled = _androidHost.IsConcurrentCaptureServiceEnabled();
+        ShowEnableConcurrentCaptureButton = IsShizukuReady && !IsConcurrentCaptureEnabled;
+        ShizukuStatusLabel = IsShizukuReady
+            ? (IsConcurrentCaptureEnabled
+                ? "Shizuku Ready (UID 2000) • Concurrent Capture Active"
+                : "Shizuku Ready (UID 2000) • Enable Concurrent Capture for Voice Recorder")
+            : FormatShizukuState(caps.ShizukuState, caps.SupportsShizukuAudioPolicy);
         AndroidOemHintText = caps.OemHint;
 
         PushAndroidRoutingConfig();
@@ -415,6 +430,8 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
     }
 
     public void OpenShizukuApp() => _androidHost?.OpenShizukuAppOrGuide();
+
+    public void OpenConcurrentCaptureSettings() => _androidHost?.OpenConcurrentCaptureSettings();
 
     public void OpenAuracastSettings() => _androidHost?.OpenAuracastSettings();
 
@@ -546,10 +563,32 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
                         && !string.Equals(monitorCandidate.Id, SelectedRenderEndpoint?.Id, StringComparison.Ordinal)
             ? monitorCandidate.Id
             : null;
-        var started = _audioHost.Start(SelectedCaptureEndpoint?.Id, SelectedRenderEndpoint?.Id, monitorId);
-        IsEngineRunning = started;
-        EngineStateLabel = started ? "Running" : "Failed to Start (Check Audio Endpoints)";
-        if (started)
+        var captureId = SelectedCaptureEndpoint?.Id;
+        var renderId = SelectedRenderEndpoint?.Id;
+
+        if (_androidHost != null)
+        {
+            // Run Android start off the Main Looper so Shizuku UserService binding
+            // (whose ServiceConnection.onServiceConnected delivers on the Main Looper) never deadlocks/ANRs.
+            EngineStateLabel = "Arming Mic Studio...";
+            _ = Task.Run(() =>
+            {
+                var started = _audioHost.Start(captureId, renderId, monitorId);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    IsEngineRunning = started;
+                    EngineStateLabel = started ? "Running" : "Failed to Start (Check Shizuku / Audio Permissions)";
+                    if (started)
+                        _telemetryTimer?.Start();
+                });
+            });
+            return;
+        }
+
+        var startedDesktop = _audioHost.Start(captureId, renderId, monitorId);
+        IsEngineRunning = startedDesktop;
+        EngineStateLabel = startedDesktop ? "Running" : "Failed to Start (Check Audio Endpoints)";
+        if (startedDesktop)
             _telemetryTimer?.Start();
     }
 
@@ -558,6 +597,28 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
         _audioHost.Stop();
         IsEngineRunning = false;
         EngineStateLabel = "Stopped";
+        ResetIdleMeters();
+    }
+
+    private void ResetIdleMeters()
+    {
+        InputPeakDbfs = -96.0f;
+        OutputPeakDbfs = -96.0f;
+        InputMeterNormalized = 0.0;
+        OutputMeterNormalized = 0.0;
+        NoiseReductionDb = 0.0f;
+        VadProbabilityPercent = 0.0;
+        LatencyMs = 0.0f;
+        IsLimiterActive = false;
+        PreSpectrumDb = CreateFloorSpectrum();
+        PostSpectrumDb = CreateFloorSpectrum();
+    }
+
+    private static float[] CreateFloorSpectrum()
+    {
+        var arr = new float[32];
+        Array.Fill(arr, -96.0f);
+        return arr;
     }
 
     public void ApplyGtcrnModelPath(string path)
@@ -575,6 +636,17 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
         FallbackBannerMessage = loaded && !fellBack
             ? $"GTCRN ONNX model staged: {path}"
             : "GTCRN .onnx weights or ONNX Runtime unavailable — automatically fell back to Tier 1 RNNoise.";
+    }
+
+    public void ApplyStudioVoicePreset()
+    {
+        EqEnabled = true;
+        EqBand0Db = -2.0; // 100 Hz: trim low proximity/wind rumble
+        EqBand1Db = -3.0; // 300 Hz: de-muddy nasal/boxy earbud coloration
+        EqBand2Db = 0.0;  // 1 kHz: natural vocal core
+        EqBand3Db = 3.5;  // 3 kHz: vocal clarity & consonant presence
+        EqBand4Db = 3.5;  // 8 kHz: crisp broadcast air (shines at 32 kHz SWB / 48 kHz)
+        MakeupGainDb = 4.0;
     }
 
     public void ResetMicEq()
@@ -596,9 +668,19 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
 
     public void PollTelemetryAndStatus()
     {
-        if (_androidHost != null && _androidHost.TryGetAndroidStatus(out var androidStatus))
+        if (_androidHost != null)
         {
-            ApplyAndroidStatus(androidStatus);
+            // Auto-refresh Shizuku / Concurrent Capture readiness every ~1.5 s so users never need to tap Refresh
+            if ((!IsShizukuReady || !IsConcurrentCaptureEnabled) && ++_androidCapPollCounter >= 45)
+            {
+                _androidCapPollCounter = 0;
+                RefreshAndroidCapabilities();
+            }
+
+            if (_androidHost.TryGetAndroidStatus(out var androidStatus))
+            {
+                ApplyAndroidStatus(androidStatus);
+            }
         }
         else if (_audioHost.TryGetStatus(out var status))
         {
@@ -906,6 +988,8 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
                 break;
             case nameof(MonitorEnabled):
                 _settings.MonitorEnabled = MonitorEnabled;
+                if (IsAndroidHost)
+                    PushAndroidRoutingConfig();
                 if (IsEngineRunning) StartEngine(); // Rebind optional monitor thread
                 break;
             case nameof(Bypass):
@@ -1116,8 +1200,8 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
     [Reactive] private double _vadProbabilityPercent;
     [Reactive] private float _latencyMs;
     [Reactive] private bool _isLimiterActive;
-    [Reactive] private float[] _preSpectrumDb = new float[32];
-    [Reactive] private float[] _postSpectrumDb = new float[32];
+    [Reactive] private float[] _preSpectrumDb = CreateFloorSpectrum();
+    [Reactive] private float[] _postSpectrumDb = CreateFloorSpectrum();
 
     [Reactive] private bool _autoProfilesEnabled = true;
     [Reactive] private string _activeAutoProfileLabel = "Default / Baseline";
@@ -1138,6 +1222,8 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
     [Reactive] private bool _supportsAuracastSettings;
     [Reactive] private bool _isShizukuReady;
     [Reactive] private bool _canRequestShizukuPermission;
+    [Reactive] private bool _isConcurrentCaptureEnabled;
+    [Reactive] private bool _showEnableConcurrentCaptureButton;
     [Reactive] private bool _isSppContentionWarningActive;
     [Reactive] private AndroidRoutingModeChoice? _selectedAndroidRoutingMode;
     [Reactive] private bool _androidExperimentalRawLeAudio;

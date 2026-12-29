@@ -50,10 +50,12 @@ fn read_optional_jstring(env: &mut JNIEnv, value: JString) -> Option<String> {
 }
 
 fn handle_from_jlong(handle: jlong) -> *mut BudsDspHandle {
-    if handle <= 0 {
+    // On Android 14-17 ARM64 with TBI/MTE pointer tagging, valid heap addresses have bit 63 set
+    // (negative as signed jlong). Only 0 is null.
+    if handle == 0 {
         core::ptr::null_mut()
     } else {
-        handle as usize as *mut BudsDspHandle
+        (handle as u64 as usize) as *mut BudsDspHandle
     }
 }
 

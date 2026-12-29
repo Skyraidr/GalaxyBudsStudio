@@ -50,6 +50,12 @@
                                              ActionSymbol="ChevronRight"
                                              IsClickEnabled="True" />
 
+                <controls:SettingsSymbolItem Name="MicStudio"
+                                             Content="Mic Studio"
+                                             Symbol="Mic"
+                                             ActionSymbol="ChevronRight"
+                                             IsClickEnabled="True" />
+
                 <controls:SettingsSymbolItem Name="FindMyBuds"
                                              Content="{ext:Translate {x:Static i18N:Keys.MainpageFindMyEarbuds}}"
                                              Symbol="LocationLive"

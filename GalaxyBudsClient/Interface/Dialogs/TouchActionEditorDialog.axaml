@@ -17,7 +17,7 @@
         <dialogs:TouchActionEditorDialogViewModel />
     </Design.DataContext>
 
-    <StackPanel MinWidth="400" Spacing="16">
+    <StackPanel MinWidth="{Binding DialogMinWidth}" HorizontalAlignment="Stretch" Spacing="16">
         <StackPanel Spacing="12">
             <TextBlock Text="{ext:Translate {x:Static i18N:Keys.CactAction}}" />
             <ComboBox HorizontalAlignment="Stretch"

@@ -327,4 +327,30 @@ public class MicStudioPhase3Tests
         coord.ActiveRuleId.Should().Be("r-app1");
         target.NoiseControlsApplied.Should().Equal(NoiseControlModes.NoiseReduction);
     }
+
+    [Test]
+    public void MicStudioPageViewModel_StudioVoicePresetEnablesEqAndAppliesBroadcastCurve()
+    {
+        var host = new FakeAudioHost();
+        using var watcher = new FakeProfileWatcher();
+        using var vm = new MicStudioPageViewModel(host, watcher, new MicStudioSettings(), []);
+
+        vm.EqEnabled = false;
+        vm.ApplyStudioVoicePreset();
+
+        vm.EqEnabled.Should().BeTrue();
+        vm.EqBand0Db.Should().Be(-2.0);
+        vm.EqBand1Db.Should().Be(-3.0);
+        vm.EqBand2Db.Should().Be(0.0);
+        vm.EqBand3Db.Should().Be(3.5);
+        vm.EqBand4Db.Should().Be(3.5);
+        vm.MakeupGainDb.Should().Be(4.0);
+
+        vm.ResetMicEq();
+        vm.EqBand0Db.Should().Be(0.0);
+        vm.EqBand1Db.Should().Be(0.0);
+        vm.EqBand2Db.Should().Be(0.0);
+        vm.EqBand3Db.Should().Be(0.0);
+        vm.EqBand4Db.Should().Be(0.0);
+    }
 }

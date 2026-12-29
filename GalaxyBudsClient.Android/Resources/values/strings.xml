@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="buds_mic_a11y_description">Allows Galaxy Buds Studio to capture Galaxy Buds microphone audio concurrently with Voice Recorder, WhatsApp, and Telegram without Android silencing either app. Reads zero screen content or keystrokes.</string>
+</resources>

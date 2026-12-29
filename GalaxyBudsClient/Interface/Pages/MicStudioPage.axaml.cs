@@ -56,10 +56,22 @@ public partial class MicStudioPage : UserControl
             Vm.ApplyGtcrnModelPath(Vm.GtcrnModelPath);
     }
 
+    private void OnStudioVoicePresetClicked(object? sender, RoutedEventArgs e) => Vm?.ApplyStudioVoicePreset();
+
     private void OnResetEqClicked(object? sender, RoutedEventArgs e) => Vm?.ResetMicEq();
 
-    private void OnQuickAddDiscordClicked(object? sender, RoutedEventArgs e) =>
-        Vm?.AddQuickRule("Discord Voice", "Discord.exe", matchMicOnly: true, strengthPercent: 65.0);
+    private void OnQuickAddDiscordClicked(object? sender, RoutedEventArgs e)
+    {
+        if (Vm == null) return;
+        var proc = Vm.IsAndroidHost ? "com.discord" : "Discord.exe";
+        Vm.AddQuickRule("Discord Voice", proc, matchMicOnly: true, strengthPercent: 65.0);
+    }
+
+    private void OnQuickAddVoiceRecorderClicked(object? sender, RoutedEventArgs e) =>
+        Vm?.AddQuickRule("Samsung Voice Recorder", "com.sec.android.app.voicenote", matchMicOnly: true, strengthPercent: 50.0);
+
+    private void OnQuickAddGeminiClicked(object? sender, RoutedEventArgs e) =>
+        Vm?.AddQuickRule("Google Gemini", "com.google.android.googlequicksearchbox", matchMicOnly: true, strengthPercent: 55.0);
 
     private void OnQuickAddTeamsClicked(object? sender, RoutedEventArgs e) =>
         Vm?.AddQuickRule("Microsoft Teams", "ms-teams.exe", matchMicOnly: true, strengthPercent: 70.0);
@@ -84,6 +96,8 @@ public partial class MicStudioPage : UserControl
     private void OnGrantShizukuClicked(object? sender, RoutedEventArgs e) => Vm?.RequestShizukuPermission();
 
     private void OnOpenShizukuClicked(object? sender, RoutedEventArgs e) => Vm?.OpenShizukuApp();
+
+    private void OnOpenConcurrentCaptureClicked(object? sender, RoutedEventArgs e) => Vm?.OpenConcurrentCaptureSettings();
 
     private void OnRefreshAndroidCapsClicked(object? sender, RoutedEventArgs e) => Vm?.RefreshAndroidCapabilities();
 

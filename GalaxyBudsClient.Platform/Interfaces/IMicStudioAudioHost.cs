@@ -39,6 +39,8 @@ public interface IAndroidMicStudioHost : IMicStudioAudioHost
     bool RequestShizukuPermission();
     bool OpenShizukuAppOrGuide();
     bool OpenAuracastSettings();
+    bool IsConcurrentCaptureServiceEnabled() => false;
+    bool OpenConcurrentCaptureSettings() => false;
     string? StartLocalRecording();
     string? StopLocalRecording(bool exportM4a = true);
     bool PlayLastRecording();

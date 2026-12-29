@@ -16,24 +16,28 @@
 
             <!-- Live BT Profile / Codec & Double-Denoise Conflict HUD -->
             <ui:FAInfoBar IsClosable="False"
+                          IsVisible="{Binding !IsHostSupported}"
                           IsOpen="{Binding !IsHostSupported}"
                           Severity="Informational"
                           Title="Mic Studio Audio Bridge"
                           Message="Real-time Windows WASAPI routing is active on Windows. Android local recorder and Shizuku AudioPolicy routing arrive in Phase 4." />
 
             <ui:FAInfoBar IsClosable="False"
+                          IsVisible="{Binding IsSysFxDoubleDenoiseWarningActive}"
                           IsOpen="{Binding IsSysFxDoubleDenoiseWarningActive}"
                           Severity="Warning"
                           Title="Double-Denoise Conflict Detected (Windows Voice Clarity / SysFx Active)"
                           Message="Windows Audio Enhancements are enabled on your Galaxy Buds microphone endpoint. Disable 'Audio Enhancements' in Windows Sound Settings to prevent voice muffling when running Mic Studio." />
 
             <ui:FAInfoBar IsClosable="False"
+                          IsVisible="{Binding IsDefaultRenderHijackedByVirtualCable}"
                           IsOpen="{Binding IsDefaultRenderHijackedByVirtualCable}"
                           Severity="Warning"
                           Title="Default Playback Device Set to Virtual Cable"
                           Message="Windows default speakers are currently set to a virtual cable (e.g. CABLE Input). Restore your normal headphones or speakers in Windows Sound Settings so you can hear system audio." />
 
             <ui:FAInfoBar IsClosable="False"
+                          IsVisible="{Binding ShowDesktopNoVirtualCableBanner}"
                           IsOpen="{Binding ShowDesktopNoVirtualCableBanner}"
                           Severity="Informational"
                           Title="No Virtual Audio Cable Detected"
@@ -45,18 +49,21 @@
 
             <!-- Android SPP Contention & Cellular Handoff Banners -->
             <ui:FAInfoBar IsClosable="True"
+                          IsVisible="{Binding IsSppContentionWarningActive}"
                           IsOpen="{Binding IsSppContentionWarningActive}"
                           Severity="Warning"
                           Title="Bluetooth SPP Socket Busy (Samsung Wearable / One UI Contention)"
                           Message="Another app (such as Galaxy Wearable or Samsung One UI native Buds Settings) is holding the RFCOMM socket. Force-stop or close the official Buds app so Galaxy Buds Studio can connect." />
 
             <ui:FAInfoBar IsClosable="False"
+                          IsVisible="{Binding IsAndroidCellularHandoffActive}"
                           IsOpen="{Binding IsAndroidCellularHandoffActive}"
                           Severity="Informational"
                           Title="Cellular Call Active — Handed Off to Galaxy Buds Hardware"
                           Message="Virtual mic routing is automatically suspended during SIM calls so your Buds 4 Pro Super Clear Call hardware handles cellular voice cleanly." />
 
             <ui:FAInfoBar IsClosable="False"
+                          IsVisible="{Binding IsAndroidClientSilencedWarning}"
                           IsOpen="{Binding IsAndroidClientSilencedWarning}"
                           Severity="Warning"
                           Title="Experimental VoIP Capture Silenced by Android"
@@ -64,29 +71,56 @@
 
             <!-- Live Bluetooth Profile, Latency & Hot-Swap Status Strip -->
             <Border CornerRadius="8" Padding="14" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
-                <Grid ColumnDefinitions="*,*,*,*" RowDefinitions="Auto,Auto">
-                    <StackPanel Grid.Column="0" Spacing="2">
-                        <TextBlock Text="Engine Status" FontSize="11" Opacity="0.7" />
-                        <TextBlock Text="{Binding EngineStateLabel}" FontWeight="SemiBold" TextWrapping="Wrap" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="1" Spacing="2">
-                        <TextBlock Text="BT Profile / Codec" FontSize="11" Opacity="0.7" />
-                        <TextBlock Text="{Binding BtProfileHudLabel}" FontWeight="SemiBold" TextWrapping="Wrap" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="2" Spacing="2">
-                        <TextBlock Text="DSP Software Latency" FontSize="11" Opacity="0.7" />
-                        <TextBlock Text="{Binding LatencyMs, StringFormat='{}{0:0.0} ms'}" FontWeight="SemiBold" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="3" Spacing="2">
-                        <TextBlock Text="Hot-Swaps / Underruns" FontSize="11" Opacity="0.7" />
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <TextBlock Text="{Binding HotSwapCount}" FontWeight="SemiBold" />
-                            <TextBlock Text="/" Opacity="0.6" />
-                            <TextBlock Text="{Binding UnderrunCount}" FontWeight="SemiBold" />
+                <StackPanel Spacing="12">
+                    <!-- Desktop 4-column HUD -->
+                    <Grid IsVisible="{Binding IsDesktopHost}" ColumnDefinitions="*,*,*,*" ColumnSpacing="10">
+                        <StackPanel Grid.Column="0" Spacing="2">
+                            <TextBlock Text="Engine Status" FontSize="11" Opacity="0.7" />
+                            <TextBlock Text="{Binding EngineStateLabel}" FontWeight="SemiBold" TextWrapping="Wrap" />
                         </StackPanel>
-                    </StackPanel>
+                        <StackPanel Grid.Column="1" Spacing="2">
+                            <TextBlock Text="BT Profile / Codec" FontSize="11" Opacity="0.7" />
+                            <TextBlock Text="{Binding BtProfileHudLabel}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2" Spacing="2">
+                            <TextBlock Text="DSP Software Latency" FontSize="11" Opacity="0.7" />
+                            <TextBlock Text="{Binding LatencyMs, StringFormat='{}{0:0.0} ms'}" FontWeight="SemiBold" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="3" Spacing="2">
+                            <TextBlock Text="Hot-Swaps / Underruns" FontSize="11" Opacity="0.7" />
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <TextBlock Text="{Binding HotSwapCount}" FontWeight="SemiBold" />
+                                <TextBlock Text="/" Opacity="0.6" />
+                                <TextBlock Text="{Binding UnderrunCount}" FontWeight="SemiBold" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Grid>
 
-                    <WrapPanel Grid.Row="1" Grid.ColumnSpan="4" Orientation="Horizontal" Margin="0,12,0,0">
+                    <!-- Mobile 2x2 responsive HUD -->
+                    <Grid IsVisible="{Binding IsAndroidHost}" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="12" RowSpacing="10">
+                        <StackPanel Grid.Row="0" Grid.Column="0" Spacing="2">
+                            <TextBlock Text="Engine Status" FontSize="11" Opacity="0.7" />
+                            <TextBlock Text="{Binding EngineStateLabel}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="0" Grid.Column="1" Spacing="2">
+                            <TextBlock Text="BT Profile / Codec" FontSize="11" Opacity="0.7" />
+                            <TextBlock Text="{Binding BtProfileHudLabel}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="0" Spacing="2">
+                            <TextBlock Text="DSP Latency" FontSize="11" Opacity="0.7" />
+                            <TextBlock Text="{Binding LatencyMs, StringFormat='{}{0:0.0} ms'}" FontWeight="SemiBold" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="1" Spacing="2">
+                            <TextBlock Text="Hot-Swaps / Underruns" FontSize="11" Opacity="0.7" />
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <TextBlock Text="{Binding HotSwapCount}" FontWeight="SemiBold" />
+                                <TextBlock Text="/" Opacity="0.6" />
+                                <TextBlock Text="{Binding UnderrunCount}" FontWeight="SemiBold" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Grid>
+
+                    <WrapPanel Orientation="Horizontal">
                         <Button Classes="accent"
                                 IsEnabled="{Binding IsHostSupported}"
                                 Click="OnToggleEngineClicked"
@@ -101,7 +135,7 @@
                             <TextBlock Text="{Binding ActiveAutoProfileLabel}" FontSize="12" />
                         </Border>
                     </WrapPanel>
-                </Grid>
+                </StackPanel>
             </Border>
 
             <!-- Android Capability, Shizuku, On-Demand Media Protection & Local Recorder Cards -->
@@ -124,6 +158,11 @@
                                     IsVisible="{Binding CanRequestShizukuPermission}"
                                     Click="OnGrantShizukuClicked"
                                     Margin="0,0,8,4" />
+                            <Button Classes="accent"
+                                    Content="Enable Concurrent Capture (Voice Recorder)"
+                                    IsVisible="{Binding ShowEnableConcurrentCaptureButton}"
+                                    Click="OnOpenConcurrentCaptureClicked"
+                                    Margin="0,0,8,4" />
                             <Button Content="Open Shizuku / Setup Guide"
                                     IsVisible="{Binding SupportsShizukuAudioPolicy}"
                                     Click="OnOpenShizukuClicked"
@@ -140,7 +179,7 @@
                         Content="Android Routing Mode"
                         Description="Tier 0 works without Shizuku on Android 7–17; Tier 1 adds rootless system-wide virtual mic on Android 13+"
                         Symbol="PlugConnected"
-                        ComboBoxMaxWidth="360"
+                        ComboBoxMaxWidth="{Binding ComboBoxMaxWidth}"
                         ItemsSource="{Binding AndroidRoutingModeChoices}"
                         DisplayMemberBinding="{Binding Label}"
                         SelectedValue="{Binding SelectedAndroidRoutingMode}" />
@@ -182,8 +221,9 @@
                 <!-- Tier 0 Local Voice Memo Recorder & Share-Sheet Exporter -->
                 <Border CornerRadius="8" Padding="14" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
                     <StackPanel Spacing="8">
-                        <TextBlock Text="Tier 0 Local Mic Studio Recorder &amp; Exporter (No Shizuku Required)" FontWeight="SemiBold" />
+                        <TextBlock Text="Tier 0 Local Mic Studio Recorder &amp; Exporter (No Shizuku Required)" FontWeight="SemiBold" TextWrapping="Wrap" />
                         <TextBlock Text="{Binding LastRecordedPathLabel}" FontSize="12" Opacity="0.8" TextWrapping="Wrap" />
+                        <CheckBox Content="Listen to Myself (Live Headphone Monitor)" IsChecked="{Binding MonitorEnabled}" />
                         <WrapPanel Orientation="Horizontal">
                             <Button Classes="accent" Click="OnToggleLocalRecordingClicked" Margin="0,0,8,4">
                                 <TextBlock Text="{Binding IsLocalRecordingActive, Converter={x:Static pages:MicStudioConverters.RecordStopText}}" />
@@ -249,9 +289,9 @@
 
                 <Border Padding="14,10">
                     <StackPanel Spacing="6">
-                        <Grid ColumnDefinitions="*,Auto">
-                            <TextBlock Text="Noise Cancelling Strength (0–100%)" FontWeight="SemiBold" />
-                            <TextBlock Grid.Column="1" Text="{Binding SuppressionReadout}" FontWeight="SemiBold" />
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <TextBlock Text="Noise Cancelling Strength" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <TextBlock Grid.Column="1" Text="{Binding SuppressionReadout}" FontWeight="SemiBold" VerticalAlignment="Center" />
                         </Grid>
                         <Slider Minimum="0" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True"
                                 Value="{Binding SuppressionStrengthPercent}" />
@@ -261,8 +301,8 @@
                 </Border>
 
                 <controls:SettingsSwitchItem
-                    Content="Monitor Residual (Listen Only to Removed Noise)"
-                    Description="Outputs r[n] = x[n - D_total] - y_final[n] so you can dial strength just below consonant bleed"
+                    Content="Monitor Residual"
+                    Description="Listen only to removed noise: r[n] = x[n - D_total] - y_final[n] so you can dial strength just below consonant bleed"
                     Symbol="HeadphonesSoundWave"
                     IsChecked="{Binding MonitorResidual}" />
 
@@ -276,7 +316,7 @@
                     Content="Neural Enhancement Engine Tier"
                     Description="Choose between ultra-low-latency RNNoise, 16 kHz GTCRN ONNX, or optional DeepFilterNet3_ll"
                     Symbol="SparkleCircle"
-                    ComboBoxMaxWidth="360"
+                    ComboBoxMaxWidth="{Binding ComboBoxMaxWidth}"
                     ItemsSource="{Binding TierOptions}"
                     DisplayMemberBinding="{Binding Label}"
                     SelectedValue="{Binding SelectedTierOption}" />
@@ -304,6 +344,7 @@
                 </Border>
 
                 <ui:FAInfoBar IsClosable="False"
+                              IsVisible="{Binding IsFallbackToRnnoiseBannerVisible}"
                               IsOpen="{Binding IsFallbackToRnnoiseBannerVisible}"
                               Severity="Warning"
                               Title="Automatic Tier 1 RNNoise Fallback Active"
@@ -314,22 +355,25 @@
             <!-- 30 Hz Real-Time Dual FFT Spectrum & Meters -->
             <Border CornerRadius="8" Padding="14" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
                 <StackPanel Spacing="10">
-                    <Grid ColumnDefinitions="*,Auto">
-                        <TextBlock Text="Real-Time Spectrum (Pre-DSP Slate vs. Post-DSP Accent)" FontWeight="SemiBold" />
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10">
-                            <TextBlock Text="{Binding NoiseReductionDb, StringFormat='NR: {0:0.0} dB'}" FontWeight="SemiBold" />
-                            <TextBlock Text="{Binding VadProbabilityPercent, StringFormat='VAD: {0:0}%'}" Opacity="0.85" />
-                            <Border CornerRadius="4" Padding="6,2" Background="#40F97316" IsVisible="{Binding IsLimiterActive}">
-                                <TextBlock Text="-1 dBFS Limiter" FontSize="11" FontWeight="SemiBold" />
-                            </Border>
-                        </StackPanel>
-                    </Grid>
+                    <StackPanel Spacing="2">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <TextBlock Text="Real-Time Spectrum" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding NoiseReductionDb, StringFormat='NR: {0:0.0} dB'}" FontWeight="SemiBold" />
+                                <TextBlock Text="{Binding VadProbabilityPercent, StringFormat='VAD: {0:0}%'}" Opacity="0.85" />
+                                <Border CornerRadius="4" Padding="6,2" Background="#40F97316" IsVisible="{Binding IsLimiterActive}">
+                                    <TextBlock Text="-1 dBFS Limiter" FontSize="11" FontWeight="SemiBold" />
+                                </Border>
+                            </StackPanel>
+                        </Grid>
+                        <TextBlock Text="Pre-DSP Slate vs. Post-DSP Accent" FontSize="11" Opacity="0.7" />
+                    </StackPanel>
 
                     <controls:DualSpectrumControl Height="120"
                                                   PreSpectrumDb="{Binding PreSpectrumDb}"
                                                   PostSpectrumDb="{Binding PostSpectrumDb}" />
 
-                    <Grid ColumnDefinitions="110,*,70" RowDefinitions="Auto,Auto" RowSpacing="6" ColumnSpacing="8">
+                    <Grid ColumnDefinitions="90,*,74" RowDefinitions="Auto,Auto" RowSpacing="6" ColumnSpacing="10">
                         <TextBlock Grid.Row="0" Grid.Column="0" Text="Input Peak" VerticalAlignment="Center" />
                         <ProgressBar Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding InputMeterNormalized}" Height="10" />
                         <TextBlock Grid.Row="0" Grid.Column="2" Text="{Binding InputPeakDbfs, StringFormat='{}{0:0.0} dB'}" HorizontalAlignment="Right" />
@@ -380,9 +424,9 @@
                     Symbol="DeviceEq"
                     IsChecked="{Binding EqEnabled}" />
 
-                <Border Padding="14,8" IsEnabled="{Binding EqEnabled}">
+                <Border Padding="14,8">
                     <StackPanel Spacing="8">
-                        <Grid ColumnDefinitions="*,*,*,*,*">
+                        <Grid ColumnDefinitions="*,*,*,*,*" IsEnabled="{Binding EqEnabled}">
                             <StackPanel Grid.Column="0" HorizontalAlignment="Center" Spacing="4">
                                 <TextBlock Text="{Binding EqBand0Db, StringFormat='{}{0:+0.0;-0.0;0.0} dB'}" HorizontalAlignment="Center" FontSize="11" />
                                 <Slider Orientation="Vertical" Height="130" Minimum="-12" Maximum="12" Value="{Binding EqBand0Db}" HorizontalAlignment="Center" />
@@ -409,7 +453,15 @@
                                 <TextBlock Text="8 kHz" HorizontalAlignment="Center" FontSize="11" Opacity="0.7" />
                             </StackPanel>
                         </Grid>
-                        <Button Content="Reset Mic EQ to Flat" Click="OnResetEqClicked" HorizontalAlignment="Right" />
+                        <WrapPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <Button Content="Studio Voice Preset"
+                                    Classes="accent"
+                                    Click="OnStudioVoicePresetClicked"
+                                    Margin="0,0,8,4" />
+                            <Button Content="Reset Mic EQ to Flat"
+                                    Click="OnResetEqClicked"
+                                    Margin="0,0,0,4" />
+                        </WrapPanel>
                     </StackPanel>
                 </Border>
 
@@ -428,10 +480,10 @@
             <controls:SettingsGroup IsVisible="{Binding SupportsA2dpCodecRestorer}">
                 <Border Padding="14,10">
                     <StackPanel Spacing="8">
-                        <Grid ColumnDefinitions="*,Auto">
-                            <TextBlock Text="A2DP Codec &amp; Sample-Rate Restorer (API 33+)" FontWeight="SemiBold" />
-                            <TextBlock Grid.Column="1" Text="{Binding A2dpCodecSummaryLabel}" FontSize="12" Opacity="0.85" />
-                        </Grid>
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="A2DP Codec &amp; Sample-Rate Restorer (API 33+)" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding A2dpCodecSummaryLabel}" FontSize="12" Opacity="0.8" TextWrapping="Wrap" />
+                        </StackPanel>
                         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                             <ComboBox Grid.Column="0" HorizontalAlignment="Stretch"
                                       ItemsSource="{Binding AndroidA2dpCodecChoices}"
@@ -453,26 +505,29 @@
                     IsChecked="{Binding AndroidAbsoluteVolumeEnabled}" />
             </controls:SettingsGroup>
 
-            <!-- Windows Per-App Auto-Profiles Panel -->
+            <!-- Per-App Auto-Profiles Panel (Windows & Android) -->
             <controls:SettingsGroup IsVisible="{Binding IsProfileWatcherSupported}">
                 <controls:SettingsSwitchItem
-                    Content="Windows Per-App Auto-Profiles"
-                    Description="Monitors foreground apps (SetWinEventHook) and background mic sessions (IAudioSessionManager2) to switch ANC, optional EQ, and Mic Studio automatically"
+                    Content="{Binding AutoProfilesTitle}"
+                    Description="{Binding AutoProfilesDescription}"
                     Symbol="Apps"
                     IsChecked="{Binding AutoProfilesEnabled}" />
 
                 <Border Padding="14,10" IsEnabled="{Binding AutoProfilesEnabled}">
                     <StackPanel Spacing="10">
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <TextBlock Text="Quick Templates:" VerticalAlignment="Center" Opacity="0.8" />
-                            <Button Content="+ Discord" Click="OnQuickAddDiscordClicked" />
-                            <Button Content="+ Teams" Click="OnQuickAddTeamsClicked" />
-                            <Button Content="+ Zoom" Click="OnQuickAddZoomClicked" />
-                        </StackPanel>
+                        <WrapPanel Orientation="Horizontal">
+                            <TextBlock Text="Quick Templates:" VerticalAlignment="Center" Opacity="0.8" Margin="0,0,8,6" />
+                            <Button Content="+ Voice Recorder" IsVisible="{Binding IsAndroidHost}" Click="OnQuickAddVoiceRecorderClicked" Margin="0,0,8,6" />
+                            <Button Content="+ Gemini" IsVisible="{Binding IsAndroidHost}" Click="OnQuickAddGeminiClicked" Margin="0,0,8,6" />
+                            <Button Content="+ Discord" Click="OnQuickAddDiscordClicked" Margin="0,0,8,6" />
+                            <Button Content="+ Teams" IsVisible="{Binding IsDesktopHost}" Click="OnQuickAddTeamsClicked" Margin="0,0,8,6" />
+                            <Button Content="+ Zoom" IsVisible="{Binding IsDesktopHost}" Click="OnQuickAddZoomClicked" Margin="0,0,0,6" />
+                        </WrapPanel>
 
-                        <Grid ColumnDefinitions="*,*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="8" RowSpacing="8">
+                        <!-- Desktop 3-column rule builder -->
+                        <Grid IsVisible="{Binding IsDesktopHost}" ColumnDefinitions="*,*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="8" RowSpacing="8">
                             <TextBox Grid.Row="0" Grid.Column="0" PlaceholderText="Rule Name (e.g. Gaming Voice)" Text="{Binding NewRuleName}" />
-                            <TextBox Grid.Row="0" Grid.Column="1" PlaceholderText="Process (e.g. Discord.exe)" Text="{Binding NewRuleProcessName}" />
+                            <TextBox Grid.Row="0" Grid.Column="1" PlaceholderText="{Binding ProcessPlaceholderText}" Text="{Binding NewRuleProcessName}" />
                             <ComboBox Grid.Row="0" Grid.Column="2" ItemsSource="{Binding NoiseControlChoices}" SelectedItem="{Binding NewRuleNoiseControl}" MinWidth="170" />
 
                             <StackPanel Grid.Row="1" Grid.Column="0" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
@@ -485,6 +540,22 @@
                             </StackPanel>
                             <Button Grid.Row="1" Grid.Column="2" Content="Add Rule" Click="OnAddRuleClicked" HorizontalAlignment="Stretch" />
                         </Grid>
+
+                        <!-- Mobile vertical stacked rule builder -->
+                        <StackPanel IsVisible="{Binding IsAndroidHost}" Spacing="8">
+                            <TextBox PlaceholderText="Rule Name (e.g. Voice Recorder)" Text="{Binding NewRuleName}" />
+                            <TextBox PlaceholderText="{Binding ProcessPlaceholderText}" Text="{Binding NewRuleProcessName}" />
+                            <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding NoiseControlChoices}" SelectedItem="{Binding NewRuleNoiseControl}" />
+                            <WrapPanel Orientation="Horizontal">
+                                <CheckBox Content="Mic Session Only" IsChecked="{Binding NewRuleMatchMicOnly}" Margin="0,0,14,4" />
+                                <CheckBox Content="Override EQ" IsChecked="{Binding NewRuleApplyEqualizer}" Margin="0,0,0,4" />
+                            </WrapPanel>
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                                <TextBlock Grid.Column="0" Text="{Binding NewRuleMicStrengthPercent, StringFormat='Mic NC: {0:0}%'}" VerticalAlignment="Center" />
+                                <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding NewRuleMicStrengthPercent}" />
+                            </Grid>
+                            <Button Content="Add Rule" Click="OnAddRuleClicked" HorizontalAlignment="Stretch" />
+                        </StackPanel>
 
                         <ItemsControl ItemsSource="{Binding AppProfileRules}">
                             <ItemsControl.ItemTemplate>

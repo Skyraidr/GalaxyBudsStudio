@@ -107,7 +107,7 @@ data class DspParamPacket(
     val engineTier: Int = 0
 ) {
     fun applyTo(handle: Long): Int {
-        if (handle <= 0L || !NativeBudsDsp.isLibraryLoaded) return -1
+        if (handle == 0L || !NativeBudsDsp.isLibraryLoaded) return -1
         return NativeBudsDsp.nativeSetParams(
             handle = handle,
             bypass = bypass,

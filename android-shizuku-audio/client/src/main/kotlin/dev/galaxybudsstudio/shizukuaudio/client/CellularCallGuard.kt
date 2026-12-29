@@ -18,7 +18,7 @@ import dev.galaxybudsstudio.shizukuaudio.service.TelephonyCallStates
  */
 class CellularCallGuard(
     private val context: Context,
-    private val onCallStateChanged: (Int) -> Unit
+    private val onStateCallback: (Int) -> Unit
 ) {
     companion object {
         private const val TAG = "CellularCallGuard"
@@ -36,7 +36,7 @@ class CellularCallGuard(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val cb = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
                     override fun onCallStateChanged(state: Int) {
-                        onCallStateChanged(normalizeCallState(state))
+                        onStateCallback.invoke(normalizeCallState(state))
                     }
                 }
                 telephonyManager.registerTelephonyCallback(context.mainExecutor, cb)
@@ -47,7 +47,7 @@ class CellularCallGuard(
                 val listener = object : PhoneStateListener() {
                     @Deprecated("Deprecated in Java")
                     override fun onCallStateChanged(state: Int, phoneNumber: String?) {
-                        onCallStateChanged(normalizeCallState(state))
+                        onStateCallback.invoke(normalizeCallState(state))
                     }
                 }
                 @Suppress("DEPRECATION")

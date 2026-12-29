@@ -78,6 +78,16 @@ object ReflectiveAudioRecordFactory {
                 .setAudioFormat(format)
                 .setBufferSizeInBytes(bufferBytes)
 
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                audioSource != android.media.MediaRecorder.AudioSource.VOICE_UPLINK &&
+                audioSource != android.media.MediaRecorder.AudioSource.VOICE_DOWNLINK &&
+                audioSource != android.media.MediaRecorder.AudioSource.VOICE_CALL &&
+                audioSource != android.media.MediaRecorder.AudioSource.REMOTE_SUBMIX
+            ) {
+                // VOICE_COMMUNICATION defaults to privacySensitive=true; virtual sources
+                // (VOICE_UPLINK, etc.) forbid calling setPrivacySensitive(...) at all.
+                builder.setPrivacySensitive(false)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 builder.setContext(fakeContext)
             }
