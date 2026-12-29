@@ -150,7 +150,39 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
     public bool IsHostSupported => _audioHost.IsSupported;
     public bool IsAndroidHost => _androidHost != null;
     public bool IsDesktopHost => _androidHost == null;
-    public double ComboBoxMaxWidth => IsAndroidHost ? 265.0 : 360.0;
+    public bool IsAdvancedMode => !IsSimpleMode;
+    public bool IsAdvancedAndroidControlsVisible => IsAndroidHost && IsAdvancedMode;
+    public bool IsAdvancedDesktopControlsVisible => IsDesktopHost && IsAdvancedMode;
+    public bool IsAdvancedProfileWatcherVisible => IsProfileWatcherSupported && IsAdvancedMode;
+    public bool IsAdvancedA2dpVisible => SupportsA2dpCodecRestorer && IsAdvancedMode;
+    public bool IsStudioVoiceSimpleEnabled
+    {
+        get => VocalCompressorEnabled && EqEnabled;
+        set
+        {
+            if (value)
+            {
+                ApplyStudioVoicePreset();
+            }
+            else
+            {
+                VocalCompressorEnabled = false;
+                EqEnabled = false;
+                MakeupGainDb = 0.0;
+            }
+            this.RaisePropertyChanged();
+        }
+    }
+    public bool IsSimpleLightActive => SuppressionStrengthPercent <= 45.0;
+    public bool IsSimpleBalancedActive => SuppressionStrengthPercent > 45.0 && SuppressionStrengthPercent <= 75.0;
+    public bool IsSimpleMaxActive => SuppressionStrengthPercent > 75.0;
+    public string SimpleNoiseLevelSummary => SuppressionStrengthPercent switch
+    {
+        <= 45.0 => $"Light ({SuppressionReadout})",
+        <= 75.0 => $"Balanced — Recommended ({SuppressionReadout})",
+        _ => $"Maximum ({SuppressionReadout})"
+    };
+    public double ComboBoxMaxWidth => IsAndroidHost ? 295.0 : 360.0;
     public bool ShowDesktopNoVirtualCableBanner => IsDesktopHost && !HasVirtualCableDetected;
     public bool IsProfileWatcherSupported => _profileWatcher.IsSupported;
     public string AutoProfilesTitle => IsAndroidHost ? "Android Per-App Auto-Profiles" : "Windows Per-App Auto-Profiles";
@@ -163,8 +195,8 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
 
     public ObservableCollection<AndroidRoutingModeChoice> AndroidRoutingModeChoices { get; } =
     [
-        new(AndroidMicRoutingMode.Tier0Local, "Tier 0 — Local Mic Studio (No Shizuku)"),
-        new(AndroidMicRoutingMode.Tier1NonCallHybrid, "Tier 1 — Shizuku Non-Call Hybrid Boost")
+        new(AndroidMicRoutingMode.Tier0Local, "Tier 0 — Local (No Shizuku)"),
+        new(AndroidMicRoutingMode.Tier1NonCallHybrid, "Tier 1 — Shizuku Hybrid Boost")
     ];
 
     public ObservableCollection<AndroidA2dpCodecChoice> AndroidA2dpCodecChoices { get; } =
@@ -185,9 +217,9 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
 
     public ObservableCollection<MicTierOption> TierOptions { get; } =
     [
-        new(0, "Tier 1 — RNNoise (< 22 ms Low Latency)", "Pure-Rust nnnoiseless (48 kHz, 10 ms hop, embedded BSD-3 weights)."),
-        new(1, "Tier 2 — GTCRN (Bundled MIT Complex STFT)", "Bundled MIT streaming ONNX model (16 kHz, 257-bin complex STFT, 16 ms hop) — ready out-of-the-box on Android & Windows."),
-        new(2, "Tier 3 — DeepFilterNet3_ll (Desktop Optional)", "Zero-lookahead 48 kHz studio slot (user-supplied external weights with license prompt).")
+        new(0, "Tier 1 — RNNoise (Low Latency)", "Pure-Rust nnnoiseless (48 kHz, 10 ms hop, embedded BSD-3 weights)."),
+        new(1, "Tier 2 — GTCRN (Bundled AI)", "Bundled MIT streaming ONNX model (16 kHz, 257-bin complex STFT, 16 ms hop) — ready out-of-the-box on Android & Windows."),
+        new(2, "Tier 3 — DeepFilterNet3 (Custom)", "Zero-lookahead 48 kHz studio slot (user-supplied external weights with license prompt).")
     ];
 
     public NoiseControlChoice[] NoiseControlChoices { get; } =
@@ -816,6 +848,20 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
         IsRecommendedSetupBannerVisible = true;
     }
 
+    public void ApplySimpleNoiseLevel(double strengthPercent)
+    {
+        Bypass = false;
+        MonitorResidual = false;
+        HpfEnabled = true;
+        SuppressionStrengthPercent = Math.Clamp(strengthPercent, 0.0, 100.0);
+        if (TierOptions.Count > 1 && SelectedTierOption?.Index != 1)
+        {
+            SelectedTierOption = TierOptions[1]; // Bundled MIT GTCRN
+        }
+        PushParamsToHost();
+        this.RaisePropertyChanged(nameof(SimpleNoiseLevelSummary));
+    }
+
     public void ResetMicEq()
     {
         EqBand0Db = 0.0;
@@ -1083,6 +1129,7 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
         _syncingFromSettings = true;
         try
         {
+            IsSimpleMode = _settings.SimpleMode;
             AutoStartOnConnect = _settings.AutoStartOnConnect;
             MonitorEnabled = _settings.MonitorEnabled;
             Bypass = _settings.Bypass;
@@ -1135,9 +1182,21 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
 
         switch (e.PropertyName)
         {
+            case nameof(IsSimpleMode):
+                _settings.SimpleMode = IsSimpleMode;
+                this.RaisePropertyChanged(nameof(IsAdvancedMode));
+                this.RaisePropertyChanged(nameof(IsAdvancedAndroidControlsVisible));
+                this.RaisePropertyChanged(nameof(IsAdvancedDesktopControlsVisible));
+                this.RaisePropertyChanged(nameof(IsAdvancedProfileWatcherVisible));
+                this.RaisePropertyChanged(nameof(IsAdvancedA2dpVisible));
+                break;
             case nameof(SuppressionStrengthPercent):
                 SuppressionReadout = FormatSuppressionReadout(SuppressionStrengthPercent);
                 _settings.SuppressionStrengthPercent = SuppressionStrengthPercent;
+                this.RaisePropertyChanged(nameof(SimpleNoiseLevelSummary));
+                this.RaisePropertyChanged(nameof(IsSimpleLightActive));
+                this.RaisePropertyChanged(nameof(IsSimpleBalancedActive));
+                this.RaisePropertyChanged(nameof(IsSimpleMaxActive));
                 PushParamsToHost();
                 break;
             case nameof(AutoStartOnConnect):
@@ -1216,10 +1275,12 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
                 break;
             case nameof(EqEnabled):
                 _settings.EqEnabled = EqEnabled;
+                this.RaisePropertyChanged(nameof(IsStudioVoiceSimpleEnabled));
                 PushParamsToHost();
                 break;
             case nameof(VocalCompressorEnabled):
                 _settings.VocalCompressorEnabled = VocalCompressorEnabled;
+                this.RaisePropertyChanged(nameof(IsStudioVoiceSimpleEnabled));
                 PushParamsToHost();
                 break;
             case nameof(EqBand0Db):
@@ -1325,6 +1386,7 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
     // Reactive Properties
     // -------------------------------------------------------------------------
 
+    [Reactive] private bool _isSimpleMode = true;
     [Reactive] private bool _isEngineRunning;
     [Reactive] private string _engineStateLabel = "Stopped";
     [Reactive] private string _btProfileHudLabel = "Idle / Waiting for Capture";

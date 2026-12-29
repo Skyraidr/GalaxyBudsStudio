@@ -49,6 +49,8 @@ public class Device : ReactiveObject
 
 public class MicStudioSettings : ReactiveObject
 {
+    private bool _simpleMode = true;
+    public bool SimpleMode { get => _simpleMode; set => this.RaiseAndSetIfChanged(ref _simpleMode, value); }
     private bool _autoStartOnConnect;
     public bool AutoStartOnConnect { get => _autoStartOnConnect; set => this.RaiseAndSetIfChanged(ref _autoStartOnConnect, value); }
     private string? _captureDeviceId;
@@ -230,9 +232,15 @@ public class SettingsData : ReactiveObject
     private bool _openDevToolsOnStartup;
     public bool OpenDevToolsOnStartup { get => _openDevToolsOnStartup; set => this.RaiseAndSetIfChanged(ref _openDevToolsOnStartup, value); }
     
-    /* Battery stats */
+    /* Battery stats & smart health alerts */
     private bool _collectBatteryHistory = true;
     public bool CollectBatteryHistory { get => _collectBatteryHistory; set => this.RaiseAndSetIfChanged(ref _collectBatteryHistory, value); }
+    private bool _batteryHealthAlertsEnabled = true;
+    public bool BatteryHealthAlertsEnabled { get => _batteryHealthAlertsEnabled; set => this.RaiseAndSetIfChanged(ref _batteryHealthAlertsEnabled, value); }
+    private int _lowBatteryAlertThreshold = 20;
+    public int LowBatteryAlertThreshold { get => _lowBatteryAlertThreshold; set => this.RaiseAndSetIfChanged(ref _lowBatteryAlertThreshold, value); }
+    private bool _caseFullAlertEnabled;
+    public bool CaseFullAlertEnabled { get => _caseFullAlertEnabled; set => this.RaiseAndSetIfChanged(ref _caseFullAlertEnabled, value); }
 
     /* Mic Studio & Per-App Auto-Profiles */
     [ReadOnly(true)] public MicStudioSettings MicStudio { set; get; } = new();

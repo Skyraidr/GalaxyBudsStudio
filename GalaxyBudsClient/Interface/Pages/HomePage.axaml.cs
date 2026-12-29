@@ -21,4 +21,12 @@ public partial class HomePage : BasePage<HomePageViewModel>
         
         NavigationService.Instance.Navigate(item.Name);
     }
+
+    private async void OnQuickSwitchHereClicked(object? sender, RoutedEventArgs e)
+    {
+        if (ViewModel != null)
+        {
+            await ViewModel.SwitchBudsHereAsync();
+        }
+    }
 }

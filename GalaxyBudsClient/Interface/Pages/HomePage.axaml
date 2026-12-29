@@ -20,9 +20,24 @@
 
     <ScrollViewer>
         <StackPanel Spacing="8" Margin="{StaticResource AppPageMargin}">
+            <ui:FAInfoBar IsClosable="True"
+                          IsVisible="{Binding IsBatteryAlertVisible}"
+                          IsOpen="{Binding IsBatteryAlertVisible}"
+                          Severity="Warning"
+                          Title="{Binding BatteryAlertTitle}"
+                          Message="{Binding BatteryAlertMessage}" />
+
             <controls:SettingsGroup>
                 <ui:FASettingsExpanderItem>
-                    <controls:EarbudStatusUnit Margin="0, 30" />
+                    <StackPanel Spacing="10">
+                        <controls:EarbudStatusUnit Margin="0, 24, 0, 6" />
+                        <Button Content="{Binding QuickSwitchLabel}"
+                                HorizontalAlignment="Center"
+                                Margin="0,0,0,12"
+                                IsVisible="{Binding CanQuickSwitchHere}"
+                                IsEnabled="{Binding !IsSwitchInProgress}"
+                                Click="OnQuickSwitchHereClicked" />
+                    </StackPanel>
                 </ui:FASettingsExpanderItem>
             </controls:SettingsGroup>
 

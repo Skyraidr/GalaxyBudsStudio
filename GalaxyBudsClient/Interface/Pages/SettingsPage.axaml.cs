@@ -6,6 +6,7 @@ using GalaxyBudsClient.Interface.Dialogs;
 using GalaxyBudsClient.Interface.Services;
 using GalaxyBudsClient.Interface.ViewModels.Pages;
 using GalaxyBudsClient.Platform;
+using GalaxyBudsClient.Utils;
 
 namespace GalaxyBudsClient.Interface.Pages;
 
@@ -55,6 +56,26 @@ public partial class SettingsPage : BasePage<SettingsPageViewModel>
                 MultipointPatcher.ApplyResult.Unconfirmed => Strings.SettingsMultipointUnconfirmed,
                 _ => Strings.SettingsMultipointFailed
             }
+        }.ShowAsync();
+    }
+
+    public async void OnRestoreSamsungDefaultsClicked(object? sender, RoutedEventArgs e)
+    {
+        var confirmed = await new QuestionBox
+        {
+            Title = "Restore Samsung Defaults?",
+            Description = "This stops Mic Studio, resets custom EQ overrides, clears custom touch-action remaps and per-app rules, and hands control cleanly back to Samsung's native Buds settings.\n\nYour Bluetooth pairing will remain connected.",
+            ButtonText = "Restore Defaults"
+        }.ShowAsync();
+
+        if (!confirmed)
+            return;
+
+        var summary = await SamsungDefaultsRestorer.RestoreLiveAsync();
+        await new MessageBox
+        {
+            Title = "Samsung Defaults Restored",
+            Description = summary
         }.ShowAsync();
     }
 }

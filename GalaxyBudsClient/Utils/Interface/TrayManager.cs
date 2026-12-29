@@ -94,8 +94,13 @@ internal class TrayManager
                 EventDispatcher.Instance.Dispatch(Event.AmbientToggle);
                 break;
             case TrayItemTypes.Connect:
-                if (!BluetoothImpl.Instance.IsConnected && BluetoothImpl.HasValidDevice)
+                if (BluetoothImpl.HasValidDevice)
                 {
+                    if (BluetoothImpl.Instance.IsConnected)
+                    {
+                        await BluetoothImpl.Instance.DisconnectAsync();
+                        await Task.Delay(250);
+                    }
                     await BluetoothImpl.Instance.ConnectAsync();
                 }
                 break;
@@ -259,7 +264,7 @@ internal class TrayManager
             }
             else if (BluetoothImpl.HasValidDevice)
             {
-                items.Add(new NativeMenuItem(Strings.ConnlostConnect)
+                items.Add(new NativeMenuItem($"Switch Buds Here ({Strings.ConnlostConnect})")
                 {
                     Icon = Icon(Symbol.Bluetooth),
                     Command = new MiniCommand(OnTrayMenuCommand),

@@ -189,6 +189,17 @@ public class App : Application
             case Event.PreWarmMicStudio:
                 _ = PlatformImpl.MicStudioAudioHost.PreWarmAsync();
                 break;
+            case Event.Connect:
+                if (BluetoothImpl.HasValidDevice)
+                {
+                    if (BluetoothImpl.Instance.IsConnected)
+                    {
+                        await BluetoothImpl.Instance.DisconnectAsync();
+                        await Task.Delay(250);
+                    }
+                    await BluetoothImpl.Instance.ConnectAsync();
+                }
+                break;
         }
     }
     
@@ -243,6 +254,7 @@ public class App : Application
         if (e is IBasicStatusUpdate status)
         {
             WindowIconRenderer.UpdateDynamicIcon(status);
+            EvaluateBatteryHealth(status);
         }
             
         // Reply manager info and request & cache SKU info
@@ -410,9 +422,27 @@ public class App : Application
         if (e is IBasicStatusUpdate status)
         {
             WindowIconRenderer.UpdateDynamicIcon(status);
+            EvaluateBatteryHealth(status);
         }
             
         _lastWearState = e.WearState;
+    }
+
+    private static void EvaluateBatteryHealth(IBasicStatusUpdate status)
+    {
+        var alerts = BatteryHealthMonitor.Instance.Evaluate(
+            status.BatteryL,
+            status.BatteryR,
+            status.BatteryCase,
+            Settings.Data.BatteryHealthAlertsEnabled,
+            Settings.Data.LowBatteryAlertThreshold,
+            Settings.Data.CaseFullAlertEnabled);
+
+        foreach (var alert in alerts)
+        {
+            Log.Information("BatteryHealthMonitor: {Title} — {Message}", alert.Title, alert.Message);
+            PlatformImpl.DesktopServices.ShowSystemNotification(alert.Title, alert.Message);
+        }
     }
     
     private void OnMainSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)

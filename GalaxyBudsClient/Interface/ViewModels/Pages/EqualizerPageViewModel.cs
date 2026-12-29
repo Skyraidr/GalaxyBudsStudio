@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Controls;
@@ -14,6 +15,7 @@ using GalaxyBudsClient.Model;
 using GalaxyBudsClient.Model.Constants;
 using GalaxyBudsClient.Model.Specifications;
 using GalaxyBudsClient.Platform;
+using GalaxyBudsClient.Utils;
 using ReactiveUI;
 
 using Serilog;
@@ -428,6 +430,64 @@ public partial class EqualizerPageViewModel : MainPageViewModelBase
         SyncSelectedOption();
     }
 
+    public IReadOnlyList<CuratedMusicEqPreset> CuratedPresets => AutoEqParser.CuratedPresets;
+
+    /// <summary>
+    /// Explicitly applies a user-selected 9-band curated or AutoEQ curve into the active Custom slot
+    /// and pushes it to the earbuds. Strictly user-initiated (never runs on connect — Issue #720 safe).
+    /// </summary>
+    public async Task ApplyCustomBandsAsync(int[] bands9, string sourceLabel)
+    {
+        if (bands9 is not { Length: 9 })
+            return;
+
+        _isSyncingEqOption = true;
+        try
+        {
+            IsEqEnabled = true;
+            IsCustomEqEnabled = true;
+            Band1 = Math.Clamp(bands9[0], -10, 10);
+            Band2 = Math.Clamp(bands9[1], -10, 10);
+            Band3 = Math.Clamp(bands9[2], -10, 10);
+            Band4 = Math.Clamp(bands9[3], -10, 10);
+            Band5 = Math.Clamp(bands9[4], -10, 10);
+            Band6 = Math.Clamp(bands9[5], -10, 10);
+            Band7 = Math.Clamp(bands9[6], -10, 10);
+            Band8 = Math.Clamp(bands9[7], -10, 10);
+            Band9 = Math.Clamp(bands9[8], -10, 10);
+            SaveBandsToActiveSlot();
+        }
+        finally
+        {
+            _isSyncingEqOption = false;
+        }
+
+        SyncSelectedOption();
+        if (BluetoothImpl.Instance.IsConnected)
+        {
+            await SendCustomEqAsync();
+        }
+        else
+        {
+            PersistCustomEq();
+        }
+
+        AutoEqStatusMessage = $"Applied: {sourceLabel} ([{string.Join(", ", bands9.Select(b => b >= 0 ? $"+{b}" : $"{b}"))}])";
+        EventDispatcher.Instance.Dispatch(Event.UpdateTrayIcon);
+    }
+
+    public async Task<bool> ImportAutoEqTextAsync(string text, string fileName)
+    {
+        if (!AutoEqParser.TryParseTo9Bands(text, out var bands, out var summary))
+        {
+            AutoEqStatusMessage = summary;
+            return false;
+        }
+
+        await ApplyCustomBandsAsync(bands, $"{fileName} — {summary}");
+        return true;
+    }
+
     public override Control CreateView() => new EqualizerPage { DataContext = this };
     
     [Reactive] private bool _isEqEnabled;
@@ -471,6 +531,7 @@ public partial class EqualizerPageViewModel : MainPageViewModelBase
     [Reactive] private int _band7;
     [Reactive] private int _band8;
     [Reactive] private int _band9;
+    [Reactive] private string _autoEqStatusMessage = "Tap any curated preset or import an AutoEQ .txt file to populate your active Custom EQ slot.";
 
     public int MaximumEqPreset => 4;
     public override string TitleKey => Keys.EqHeader;

@@ -225,6 +225,46 @@
             </ui:FASettingsExpander>
 
 
+            <ui:FASettingsExpander Header="Battery &amp; Charging Health Alerts">
+                <ui:FASettingsExpander.IconSource>
+                    <ic:SymbolIconSource Symbol="BatteryWarning" />
+                </ui:FASettingsExpander.IconSource>
+
+                <controls:SettingsSwitchItem
+                    Content="Smart Battery &amp; Charging Pin Alerts"
+                    Description="Notifies when either earbud drops low or L/R battery diverges by 15%+ (unseated charging case pins)"
+                    Symbol="Alert"
+                    IsChecked="{Binding BatteryHealthAlertsEnabled, Source={x:Static config:Settings.Data}}" />
+
+                <controls:SettingsSliderItem
+                    Content="Low Battery Alert Threshold"
+                    Description="{Binding LowBatteryAlertThreshold, Source={x:Static config:Settings.Data}, StringFormat='Notify when Left or Right drops to {0}% or below'}"
+                    Symbol="Battery2"
+                    Minimum="10"
+                    Maximum="35"
+                    TickPlacement="None"
+                    IsEnabled="{Binding BatteryHealthAlertsEnabled, Source={x:Static config:Settings.Data}}"
+                    Value="{Binding LowBatteryAlertThreshold, Source={x:Static config:Settings.Data}}" />
+
+                <controls:SettingsSwitchItem
+                    Content="Notify When Charging Case Reaches 100%"
+                    Description="Alerts once when your charging case finishes charging to full"
+                    Symbol="BatteryCharge"
+                    IsEnabled="{Binding BatteryHealthAlertsEnabled, Source={x:Static config:Settings.Data}}"
+                    IsChecked="{Binding CaseFullAlertEnabled, Source={x:Static config:Settings.Data}}" />
+            </ui:FASettingsExpander>
+
+            <controls:SettingsGroup>
+                <controls:SettingsSymbolItem
+                    Content="Restore Samsung Defaults"
+                    Description="Stops Mic Studio, clears custom EQ / touch remaps / auto-profiles, and hands control cleanly back to Samsung native Buds settings"
+                    Symbol="ArrowReset"
+                    ActionSymbol="ChevronRight"
+                    IsClickEnabled="True"
+                    Click="OnRestoreSamsungDefaultsClicked" />
+            </controls:SettingsGroup>
+
+
             <ui:FASettingsExpander Header="{ext:Translate {x:Static i18N:Keys.SettingsCrowdsourcing}}">
                 <ui:FASettingsExpander.IconSource>
                     <ic:SymbolIconSource Symbol="Lightbulb" />

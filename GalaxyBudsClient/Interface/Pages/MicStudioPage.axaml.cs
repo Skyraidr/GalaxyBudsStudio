@@ -20,6 +20,12 @@ public partial class MicStudioPage : UserControl
 
     private void OnRecommendedSetupClicked(object? sender, RoutedEventArgs e) => Vm?.ApplyRecommendedOneClickSetup();
 
+    private void OnSimpleNcLightClicked(object? sender, RoutedEventArgs e) => Vm?.ApplySimpleNoiseLevel(35.0);
+
+    private void OnSimpleNcBalancedClicked(object? sender, RoutedEventArgs e) => Vm?.ApplySimpleNoiseLevel(65.0);
+
+    private void OnSimpleNcMaxClicked(object? sender, RoutedEventArgs e) => Vm?.ApplySimpleNoiseLevel(85.0);
+
     private void OnRefreshEndpointsClicked(object? sender, RoutedEventArgs e) => Vm?.RefreshEndpoints();
 
     private async void OnOpenWizardClicked(object? sender, RoutedEventArgs e)

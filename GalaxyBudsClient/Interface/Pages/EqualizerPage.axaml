@@ -113,6 +113,23 @@
                         </StackPanel>
                     </Grid>
                 </Border>
+
+                <!-- 1-Click Curated Music Presets & AutoEQ (.txt) Importer -->
+                <Border Padding="14,10">
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="1-Click Curated Music Presets &amp; AutoEQ Importer" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding AutoEqStatusMessage}" FontSize="11" Opacity="0.75" TextWrapping="Wrap" />
+                        <WrapPanel Orientation="Horizontal">
+                            <Button Content="Harman Reference" Classes="accent" Click="OnCuratedPresetClicked" Tag="Harman Reference" Margin="0,0,8,6" />
+                            <Button Content="Clear Vocals" Click="OnCuratedPresetClicked" Tag="Clear Vocals" Margin="0,0,8,6" />
+                            <Button Content="Deep Punchy Bass" Click="OnCuratedPresetClicked" Tag="Deep Punchy Bass" Margin="0,0,8,6" />
+                            <Button Content="Gaming Footsteps" Click="OnCuratedPresetClicked" Tag="Gaming Footsteps" Margin="0,0,8,6" />
+                            <Button Content="Treble Saver" Click="OnCuratedPresetClicked" Tag="Treble Saver" Margin="0,0,8,6" />
+                            <Button Content="Flat (Reset)" Click="OnCuratedPresetClicked" Tag="Flat (Reset)" Margin="0,0,8,6" />
+                            <Button Content="Import AutoEQ (.txt)" Click="OnImportAutoEqClicked" Margin="0,0,0,6" />
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
             </controls:SettingsGroup>
 
             <controls:SettingsGroup>

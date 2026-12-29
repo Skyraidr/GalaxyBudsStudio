@@ -21,4 +21,6 @@ public abstract class BaseDesktopServices : IDesktopServices
             Log.Error(ex, "Cannot open link {Uri}", uri);
         }
     }
+
+    public virtual void ShowSystemNotification(string title, string message) { }
 }
