@@ -88,6 +88,24 @@ class BudsAudioBridgeFacade(private val context: Context) {
         callGuard.start()
         a2dpRestorer.bindProfile()
         shizukuController.preBindAsync()
+        // Pre-stage bundled MIT GTCRN weights off the UI thread so Tier 2 works out-of-the-box.
+        Thread({
+            if (gtcrnModelPath.isNullOrBlank()) {
+                gtcrnModelPath = GtcrnModelBundler.ensureExtracted(context)
+            }
+        }, "BudsGtcrnModelStage").start()
+    }
+
+    private fun resolveEffectiveModelPath(): String? {
+        val current = gtcrnModelPath
+        if (!current.isNullOrBlank() && java.io.File(current).exists()) {
+            return current
+        }
+        val bundled = GtcrnModelBundler.ensureExtracted(context)
+        if (!bundled.isNullOrBlank()) {
+            gtcrnModelPath = bundled
+        }
+        return bundled
     }
 
     fun getCapabilitiesInts(): IntArray {
@@ -137,14 +155,89 @@ class BudsAudioBridgeFacade(private val context: Context) {
                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 context.startActivity(launch)
             } else {
-                val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/")).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(web)
+                openShizukuInstallPage()
             }
             true
         } catch (_: Throwable) {
             false
+        }
+    }
+
+    fun openShizukuInstallPage(): Boolean {
+        return try {
+            val market = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("market://details?id=${AndroidAudioCapabilities.SHIZUKU_MANAGER_PACKAGE}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(market)
+            true
+        } catch (_: Throwable) {
+            try {
+                val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/")).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(web)
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+    }
+
+    fun isDeveloperOptionsEnabled(): Boolean {
+        return try {
+            Settings.Global.getInt(
+                context.contentResolver,
+                Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
+                0
+            ) == 1
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun isWirelessDebuggingEnabled(): Boolean {
+        return try {
+            Settings.Global.getInt(
+                context.contentResolver,
+                "adb_wifi_enabled",
+                0
+            ) == 1
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Phone-only (no PC) shortcut: opens Developer Options directly when already unlocked
+     * (so the user can flip Wireless Debugging ON in one tap), or opens About Phone when
+     * Developer Options has not been unlocked yet.
+     */
+    fun openDeveloperOrDeviceInfoSettings(): Boolean {
+        return try {
+            val action = if (isDeveloperOptionsEnabled()) {
+                Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
+            } else {
+                Settings.ACTION_DEVICE_INFO_SETTINGS
+            }
+            val intent = Intent(action).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        } catch (_: Throwable) {
+            try {
+                context.startActivity(
+                    Intent(Settings.ACTION_SETTINGS).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+                true
+            } catch (_: Throwable) {
+                false
+            }
         }
     }
 
@@ -240,11 +333,14 @@ class BudsAudioBridgeFacade(private val context: Context) {
             }
             usingA11ySharedFeeder = ringReady
 
+            val effectiveModelPath = resolveEffectiveModelPath()
+            localEngine.setModelPath(effectiveModelPath)
+
             var ok = shizukuController.startVirtualMic(
                 routingMode = activeRoutingMode,
                 sampleRateHz = negotiatedSr,
                 engineTier = lastParams.engineTier,
-                modelPath = gtcrnModelPath,
+                modelPath = effectiveModelPath,
                 forceClassicSco = forceClassicSco,
                 gracePeriodSec = gracePeriodSec,
                 whitelistedPackages = emptyArray()
@@ -263,7 +359,7 @@ class BudsAudioBridgeFacade(private val context: Context) {
                     routingMode = activeRoutingMode,
                     sampleRateHz = negotiatedSr,
                     engineTier = lastParams.engineTier,
-                    modelPath = gtcrnModelPath,
+                    modelPath = effectiveModelPath,
                     forceClassicSco = forceClassicSco,
                     gracePeriodSec = gracePeriodSec,
                     whitelistedPackages = emptyArray()
@@ -302,6 +398,7 @@ class BudsAudioBridgeFacade(private val context: Context) {
             localEngine.setSharedOutputRing(null)
             shizukuController.setExternalFeederActive(false)
             shizukuController.stopVirtualMic()
+            localEngine.setModelPath(resolveEffectiveModelPath())
             localEngine.setOptions(forceClassicSco, monitorEnabled)
             localEngine.updateParams(lastParams)
             localEngine.start(16_000, lastParams.engineTier)
@@ -345,6 +442,7 @@ class BudsAudioBridgeFacade(private val context: Context) {
         monitorResidual: Boolean,
         hpfEnabled: Boolean,
         eqEnabled: Boolean,
+        vocalCompressorEnabled: Boolean,
         suppressionStrength: Float,
         makeupGainDb: Float,
         gateEnabled: Boolean,
@@ -356,11 +454,13 @@ class BudsAudioBridgeFacade(private val context: Context) {
         eqBandGains: FloatArray?,
         engineTier: Int
     ) {
+        val prevTier = lastParams.engineTier
         val packet = DspParamPacket(
             bypass = bypass,
             monitorResidual = monitorResidual,
             hpfEnabled = hpfEnabled,
             eqEnabled = eqEnabled,
+            vocalCompressorEnabled = vocalCompressorEnabled,
             suppressionStrength = suppressionStrength,
             makeupGainDb = makeupGainDb,
             gateEnabled = gateEnabled,
@@ -377,13 +477,21 @@ class BudsAudioBridgeFacade(private val context: Context) {
         if (shizukuController.isBound) {
             shizukuController.updateParams(packet)
         }
+        if (prevTier != engineTier) {
+            val effectivePath = if (engineTier == 1) resolveEffectiveModelPath() else gtcrnModelPath
+            localEngine.reconfigureTier(engineTier, effectivePath)
+            if (shizukuController.isBound) {
+                shizukuController.reconfigureDsp(activeTier1SampleRateHz, engineTier, effectivePath)
+            }
+        }
     }
 
     fun loadGtcrnModel(modelPath: String?): Boolean {
-        gtcrnModelPath = modelPath
-        var ok = localEngine.loadGtcrnModel(modelPath)
+        val effective = if (modelPath.isNullOrBlank()) resolveEffectiveModelPath() else modelPath
+        gtcrnModelPath = effective
+        var ok = localEngine.loadGtcrnModel(effective)
         if (shizukuController.isBound) {
-            ok = shizukuController.reconfigureDsp(activeTier1SampleRateHz, 1, modelPath) == NativeBudsDsp.STATUS_OK
+            ok = shizukuController.reconfigureDsp(activeTier1SampleRateHz, 1, effective) == NativeBudsDsp.STATUS_OK || ok
         }
         return ok
     }

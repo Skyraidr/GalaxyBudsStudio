@@ -193,6 +193,7 @@ class ShizukuBridgeController(private val context: Context) {
                 packet.monitorResidual,
                 packet.hpfEnabled,
                 packet.eqEnabled,
+                packet.vocalCompressorEnabled,
                 packet.suppressionStrength,
                 packet.makeupGainDb,
                 packet.gateEnabled,

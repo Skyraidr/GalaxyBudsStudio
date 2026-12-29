@@ -196,18 +196,13 @@ impl GtcrnEnhancer {
         // Guard dynamic ONNX Runtime initialization against both Result::Err and loader panics
         // when `onnxruntime.dll` / `libonnxruntime.so` is not present on the host system.
         let load_res = catch_unwind(AssertUnwindSafe(|| -> Result<_, GtcrnLoadError> {
-            let env = ort::init()
-                .with_name("buds_mic_dsp_gtcrn")
-                .build()
-                .map_err(|e| GtcrnLoadError {
-                    message: format!("Failed to initialize ONNX Runtime environment: {e}"),
-                })?;
+            let env = Self::init_ort_environment()?;
 
             let session = Session::builder(&env)
                 .map_err(|e| GtcrnLoadError {
                     message: format!("Failed to create ONNX SessionBuilder: {e}"),
                 })?
-                .with_optimization_level(GraphOptimizationLevel::Level3)
+                .with_optimization_level(GraphOptimizationLevel::All)
                 .map_err(|e| GtcrnLoadError {
                     message: format!("Failed to set optimization level: {e}"),
                 })?
@@ -253,6 +248,61 @@ impl GtcrnEnhancer {
         self.session = Some(session);
         self.reset();
         Ok(())
+    }
+
+    /// Resolves and initializes the dynamic ONNX Runtime shared library cleanly across
+    /// Windows (`onnxruntime.dll` next to executable / NuGet `runtimes/win-*/native/`)
+    /// and Android (`libonnxruntime.so` preloaded by `NativeBudsDsp.kt`).
+    #[cfg(feature = "onnx-gtcrn")]
+    fn init_ort_environment() -> Result<ort::environment::Environment, GtcrnLoadError> {
+        let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+
+        if let Ok(env_path) = std::env::var("ORT_DYLIB_PATH") {
+            if !env_path.trim().is_empty() {
+                candidates.push(std::path::PathBuf::from(env_path));
+            }
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    candidates.push(dir.join("onnxruntime.dll"));
+                    candidates.push(dir.join("runtimes").join("win-x64").join("native").join("onnxruntime.dll"));
+                    candidates.push(dir.join("runtimes").join("win-arm64").join("native").join("onnxruntime.dll"));
+                }
+            }
+            if let Ok(cwd) = std::env::current_dir() {
+                candidates.push(cwd.join("onnxruntime.dll"));
+                candidates.push(cwd.join("runtimes").join("win-x64").join("native").join("onnxruntime.dll"));
+            }
+        }
+
+        #[cfg(target_os = "android")]
+        {
+            // Android's linker resolves `libonnxruntime.so` from the APK's native lib dir
+            // (and immediately hits the already-loaded library after `System.loadLibrary("onnxruntime")`).
+            candidates.push(std::path::PathBuf::from("libonnxruntime.so"));
+        }
+
+        for candidate in candidates {
+            #[cfg(not(target_os = "android"))]
+            if !candidate.exists() {
+                continue;
+            }
+            if let Ok(builder) = ort::init_from(&candidate) {
+                if let Ok(env) = builder.with_name("buds_mic_dsp_gtcrn").build() {
+                    return Ok(env);
+                }
+            }
+        }
+
+        ort::init()
+            .with_name("buds_mic_dsp_gtcrn")
+            .build()
+            .map_err(|e| GtcrnLoadError {
+                message: format!("Failed to initialize ONNX Runtime environment: {e}"),
+            })
     }
 
     #[cfg(not(feature = "onnx-gtcrn"))]

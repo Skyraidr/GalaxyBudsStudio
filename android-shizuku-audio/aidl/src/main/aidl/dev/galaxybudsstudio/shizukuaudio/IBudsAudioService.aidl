@@ -30,6 +30,7 @@ interface IBudsAudioService {
         boolean monitorResidual,
         boolean hpfEnabled,
         boolean eqEnabled,
+        boolean vocalCompressorEnabled,
         float suppressionStrength,
         float makeupGainDb,
         boolean gateEnabled,

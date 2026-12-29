@@ -134,4 +134,53 @@ public class BudsDspInteropTests
         ((BudsDspStatus)BudsDspNative.WasapiEngineStop(handle.DangerousGetHandle()))
             .Should().Be(BudsDspStatus.Ok);
     }
+
+    [Test]
+    public void LibraryImport_BundledGtcrnOnnx_LoadsWithOnnxRuntimeAndRunsStreamingInference()
+    {
+        if (!OperatingSystem.IsWindows())
+            Assert.Ignore("Windows ONNX Runtime native test only runs on Windows.");
+
+        var modelPath = GalaxyBudsClient.Interface.ViewModels.Pages.MicStudioPageViewModel.ResolveBundledGtcrnModelPath();
+        modelPath.Should().NotBeNullOrWhiteSpace("Bundled MIT gtcrn_simple.onnx must exist in build output");
+
+        using var session = new BudsDspSession(16_000, 16_000, BudsDspTier.Gtcrn);
+        session.LoadGtcrnModel(modelPath!).Should().Be(
+            BudsDspStatus.Ok,
+            "Bundled gtcrn_simple.onnx should load cleanly via Microsoft.ML.OnnxRuntime without falling back to RNNoise");
+        session.Tier.Should().Be(BudsDspTier.Gtcrn);
+
+        var p = BudsDspParams.CreateDefault(BudsDspTier.Gtcrn);
+        p.SuppressionStrength = 0.85f;
+        p.Gate.VocalCompressorEnabled = 1;
+        session.UpdateParams(in p).Should().Be(BudsDspStatus.Ok);
+
+        // Run 400 ms of 16 kHz stationary white noise through live GTCRN streaming ONNX inference
+        var rng = new Random(1337);
+        var input = new float[256 * 25];
+        for (var i = 0; i < input.Length; i++)
+        {
+            input[i] = (float)((rng.NextDouble() * 2.0 - 1.0) * 0.12);
+        }
+        var output = new float[input.Length];
+        session.ProcessOffline(input, output, out var written).Should().Be(BudsDspStatus.Ok);
+        written.Should().Be(input.Length);
+
+        session.TryGetTelemetry(out var telemetry).Should().Be(BudsDspStatus.Ok);
+        telemetry.ActiveTier.Should().Be((uint)BudsDspTier.Gtcrn);
+        telemetry.GtcrnModelLoaded.Should().Be(1);
+
+        // Verify GTCRN actively suppresses stationary white noise in steady-state (second half of buffer)
+        double inSq = 0, outSq = 0;
+        var start = input.Length / 2;
+        for (var i = start; i < written; i++)
+        {
+            inSq += input[i] * input[i];
+            outSq += output[i] * output[i];
+        }
+        var inRms = Math.Sqrt(inSq / (written - start));
+        var outRms = Math.Sqrt(outSq / (written - start));
+        var reductionDb = 20.0 * Math.Log10(inRms / Math.Max(outRms, 1e-7));
+        reductionDb.Should().BeGreaterThan(6.0, "Real GTCRN ONNX inference should significantly attenuate stationary noise");
+    }
 }

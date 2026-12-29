@@ -69,6 +69,13 @@
                           Title="Experimental VoIP Capture Silenced by Android"
                           Message="Android's privacy-sensitive mic concurrency silenced raw BT capture while a VoIP app is active. Disable in-app Krisp/WebRTC Noise Suppression or switch back to Non-Call / Tier 0 mode." />
 
+            <ui:FAInfoBar IsClosable="True"
+                          IsVisible="{Binding IsRecommendedSetupBannerVisible}"
+                          IsOpen="{Binding IsRecommendedSetupBannerVisible}"
+                          Severity="Success"
+                          Title="1-Click Recommended Setup Applied"
+                          Message="{Binding RecommendedSetupBannerMessage}" />
+
             <!-- Live Bluetooth Profile, Latency & Hot-Swap Status Strip -->
             <Border CornerRadius="8" Padding="14" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
                 <StackPanel Spacing="12">
@@ -128,6 +135,9 @@
                                 Margin="0,0,8,4">
                             <TextBlock Text="{Binding IsEngineRunning, Converter={x:Static pages:MicStudioConverters.StartStopText}}" />
                         </Button>
+                        <Button Content="1-Click Recommended Setup"
+                                Click="OnRecommendedSetupClicked"
+                                Margin="0,0,8,4" />
                         <Button Content="Re-scan Devices" IsVisible="{Binding IsDesktopHost}" Click="OnRefreshEndpointsClicked" Margin="0,0,8,4" />
                         <Button Content="VB-Cable Setup Wizard" IsVisible="{Binding IsDesktopHost}" Click="OnOpenWizardClicked" Margin="0,0,8,4" />
                         <Button Content="Pre-Warm Now (15 s)" IsVisible="{Binding IsAndroidHost}" Click="OnPreWarmClicked" Margin="0,0,8,4" />
@@ -171,6 +181,27 @@
                                     Click="OnRefreshAndroidCapsClicked"
                                     Margin="0,0,0,4" />
                         </WrapPanel>
+
+                        <!-- Guided Phone-Only Shizuku Setup (No PC Required — auto-hides once Shizuku is Ready) -->
+                        <Border IsVisible="{Binding ShowPhoneOnlyShizukuWizard}"
+                                CornerRadius="6"
+                                Padding="12"
+                                Margin="0,4,0,0"
+                                Background="{DynamicResource ControlFillColorSecondaryBrush}">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="Guided Phone-Only Shizuku Setup (No PC Needed)" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding ShizukuWizardChecklistText}" FontSize="12" Opacity="0.9" TextWrapping="Wrap" />
+                                <WrapPanel Orientation="Horizontal">
+                                    <Button Classes="accent"
+                                            Content="{Binding ShizukuNextStepButtonLabel}"
+                                            Click="OnShizukuNextStepClicked"
+                                            Margin="0,0,8,4" />
+                                    <Button Content="Developer Options"
+                                            Click="OnOpenDeveloperOptionsClicked"
+                                            Margin="0,0,0,4" />
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </Border>
 
@@ -323,9 +354,11 @@
 
                 <Border Padding="14,8" IsVisible="{Binding IsGtcrnSelected}">
                     <StackPanel Spacing="6">
-                        <TextBlock Text="External GTCRN ONNX Weights (.onnx)" FontWeight="SemiBold" />
+                        <TextBlock Text="GTCRN ONNX Weights (.onnx) — Bundled MIT Model Ready" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock FontSize="11" Opacity="0.75" TextWrapping="Wrap"
+                                   Text="The MIT-licensed gtcrn_simple.onnx model (257-bin complex STFT) is bundled automatically on Android &amp; Windows. Leave blank to use the built-in weights, or choose a custom .onnx override." />
                         <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
-                            <TextBox Grid.Column="0" PlaceholderText="Path to gtcrn_simple.onnx (MIT external weights)"
+                            <TextBox Grid.Column="0" PlaceholderText="Default: bundled MIT gtcrn_simple.onnx"
                                      Text="{Binding GtcrnModelPath}" />
                             <Button Grid.Column="1" Content="Browse..." Click="OnBrowseGtcrnClicked" />
                             <Button Grid.Column="2" Content="Load" Click="OnApplyGtcrnClicked" />
@@ -417,6 +450,12 @@
                         </StackPanel>
                     </Grid>
                 </Border>
+
+                <controls:SettingsSwitchItem
+                    Content="Broadcast Vocal Compressor &amp; De-Esser (0 ms)"
+                    Description="Soft-knee vocal leveler (-22 dBFS, 2.8:1, +2.5 dB auto-makeup) + gentle 6.5 kHz split-band de-esser for crisp, consistent podcast presence"
+                    Symbol="MicSparkle"
+                    IsChecked="{Binding VocalCompressorEnabled}" />
 
                 <controls:SettingsSwitchItem
                     Content="5-Band Parametric Mic EQ"

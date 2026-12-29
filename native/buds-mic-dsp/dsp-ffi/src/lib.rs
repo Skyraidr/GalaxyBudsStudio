@@ -56,12 +56,13 @@ pub struct BudsDspEqBandC {
     pub _pad: [u8; 3],
 }
 
-/// C-compatible mirror of hysteresis RMS/VAD noise gate parameters (`24 bytes`).
+/// C-compatible mirror of hysteresis RMS/VAD noise gate + broadcast vocal compressor flag (`24 bytes`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BudsDspGateParamsC {
     pub enabled: u8,
-    pub _pad: [u8; 3],
+    pub vocal_compressor_enabled: u8,
+    pub _pad: [u8; 2],
     pub open_threshold_db: f32,
     pub close_threshold_db: f32,
     pub hold_ms: f32,
@@ -143,6 +144,7 @@ impl From<BudsDspParamsC> for DspParams {
             hpf_enabled: v.hpf_enabled != 0,
             gate: v.gate.into(),
             eq_enabled: v.eq_enabled != 0,
+            vocal_compressor_enabled: v.gate.vocal_compressor_enabled != 0,
             eq_bands: [
                 v.eq_bands[0].into(),
                 v.eq_bands[1].into(),
@@ -555,7 +557,8 @@ mod tests {
             makeup_gain_db: 0.0,
             gate: BudsDspGateParamsC {
                 enabled: 0,
-                _pad: [0; 3],
+                vocal_compressor_enabled: 0,
+                _pad: [0; 2],
                 open_threshold_db: -42.0,
                 close_threshold_db: -48.0,
                 hold_ms: 80.0,

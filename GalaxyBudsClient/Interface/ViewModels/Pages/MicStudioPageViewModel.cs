@@ -186,7 +186,7 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
     public ObservableCollection<MicTierOption> TierOptions { get; } =
     [
         new(0, "Tier 1 — RNNoise (< 22 ms Low Latency)", "Pure-Rust nnnoiseless (48 kHz, 10 ms hop, embedded BSD-3 weights)."),
-        new(1, "Tier 2 — GTCRN (16 kHz HFP / Mobile)", "Streaming ONNX model (external MIT weights). Falls back to RNNoise if weights/runtime are absent."),
+        new(1, "Tier 2 — GTCRN (Bundled MIT Complex STFT)", "Bundled MIT streaming ONNX model (16 kHz, 257-bin complex STFT, 16 ms hop) — ready out-of-the-box on Android & Windows."),
         new(2, "Tier 3 — DeepFilterNet3_ll (Desktop Optional)", "Zero-lookahead 48 kHz studio slot (user-supplied external weights with license prompt).")
     ];
 
@@ -382,9 +382,14 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
         SupportsShizukuAudioPolicy = caps.SupportsShizukuAudioPolicy;
         SupportsA2dpCodecRestorer = caps.SupportsA2dpCodecRestorer;
         SupportsAuracastSettings = caps.SupportsAuracastSettings;
+        IsShizukuInstalled = caps.ShizukuState != AndroidShizukuState.NotInstalled;
         IsShizukuReady = caps.SupportsShizukuAudioPolicy && caps.ShizukuState == AndroidShizukuState.Ready;
         CanRequestShizukuPermission = caps.SupportsShizukuAudioPolicy &&
                                       caps.ShizukuState == AndroidShizukuState.PermissionDenied;
+        IsDeveloperOptionsEnabled = _androidHost.IsDeveloperOptionsEnabled();
+        IsWirelessDebuggingEnabled = _androidHost.IsWirelessDebuggingEnabled();
+        ShowPhoneOnlyShizukuWizard = caps.SupportsShizukuAudioPolicy && !IsShizukuReady;
+        UpdateShizukuPhoneWizardCopy(caps.ShizukuState);
         IsConcurrentCaptureEnabled = _androidHost.IsConcurrentCaptureServiceEnabled();
         ShowEnableConcurrentCaptureButton = IsShizukuReady && !IsConcurrentCaptureEnabled;
         ShizukuStatusLabel = IsShizukuReady
@@ -396,6 +401,69 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
 
         PushAndroidRoutingConfig();
     }
+
+    private void UpdateShizukuPhoneWizardCopy(AndroidShizukuState state)
+    {
+        var step1 = IsShizukuInstalled ? "[Done]" : "[Next]";
+        var step2 = IsWirelessDebuggingEnabled
+            ? "[Done]"
+            : (IsShizukuInstalled ? "[Next]" : "[ ]");
+        var step3 = state == AndroidShizukuState.Ready
+            ? "[Done]"
+            : (state == AndroidShizukuState.PermissionDenied ? "[Tap Grant]" : (IsWirelessDebuggingEnabled ? "[Next]" : "[ ]"));
+
+        ShizukuWizardChecklistText =
+            $"{step1} 1. Install Shizuku app\n" +
+            $"{step2} 2. Turn on Wireless Debugging (on Wi-Fi — no PC needed)\n" +
+            $"{step3} 3. Open Shizuku → Pair (first time only) → Start → return here";
+
+        if (!IsShizukuInstalled)
+        {
+            ShizukuNextStepButtonLabel = "Step 1: Install Shizuku";
+        }
+        else if (state == AndroidShizukuState.PermissionDenied)
+        {
+            ShizukuNextStepButtonLabel = "Step 3: Grant Shizuku Permission";
+        }
+        else if (!IsDeveloperOptionsEnabled)
+        {
+            ShizukuNextStepButtonLabel = "Step 2: Unlock Developer Options";
+        }
+        else if (!IsWirelessDebuggingEnabled)
+        {
+            ShizukuNextStepButtonLabel = "Step 2: Turn On Wireless Debugging";
+        }
+        else
+        {
+            ShizukuNextStepButtonLabel = "Step 3: Open Shizuku & Tap Start";
+        }
+    }
+
+    public void RunNextShizukuPhoneSetupStep()
+    {
+        if (_androidHost == null) return;
+        RefreshAndroidCapabilities();
+        if (IsShizukuReady) return;
+
+        if (!IsShizukuInstalled)
+        {
+            _androidHost.OpenShizukuInstallPage();
+        }
+        else if (CanRequestShizukuPermission)
+        {
+            _androidHost.RequestShizukuPermission();
+        }
+        else if (!IsDeveloperOptionsEnabled || !IsWirelessDebuggingEnabled)
+        {
+            _androidHost.OpenDeveloperOrDeviceInfoSettings();
+        }
+        else
+        {
+            _androidHost.OpenShizukuAppOrGuide();
+        }
+    }
+
+    public void OpenDeveloperOrDeviceInfoSettings() => _androidHost?.OpenDeveloperOrDeviceInfoSettings();
 
     public AndroidMicRoutingMode ResolveEffectiveAndroidRoutingMode()
     {
@@ -547,9 +615,15 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
             return;
 
         PushParamsToHost();
-        if (!string.IsNullOrWhiteSpace(GtcrnModelPath) && SelectedTierOption?.Index == 1)
+        if (SelectedTierOption?.Index == 1)
         {
-            ApplyGtcrnModelPath(GtcrnModelPath);
+            var effectiveModelPath = !string.IsNullOrWhiteSpace(GtcrnModelPath)
+                ? GtcrnModelPath
+                : ResolveBundledGtcrnModelPath();
+            if (!string.IsNullOrWhiteSpace(effectiveModelPath) || _androidHost != null)
+            {
+                ApplyGtcrnModelPath(effectiveModelPath ?? string.Empty);
+            }
         }
 
         if (_androidHost != null)
@@ -621,32 +695,125 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
         return arr;
     }
 
+    public static string? ResolveBundledGtcrnModelPath()
+    {
+        var baseDir = AppContext.BaseDirectory;
+        string[] candidates =
+        [
+            System.IO.Path.Combine(baseDir, "Resources", "Models", "gtcrn_simple.onnx"),
+            System.IO.Path.Combine(baseDir, "gtcrn_simple.onnx")
+        ];
+        foreach (var path in candidates)
+        {
+            if (System.IO.File.Exists(path))
+                return path;
+        }
+        return null;
+    }
+
     public void ApplyGtcrnModelPath(string path)
     {
-        GtcrnModelPath = path;
-        if (string.IsNullOrWhiteSpace(path))
+        var customPath = path?.Trim() ?? string.Empty;
+        if (!string.Equals(GtcrnModelPath, customPath, StringComparison.Ordinal))
+        {
+            GtcrnModelPath = customPath;
+        }
+
+        var effectivePath = !string.IsNullOrWhiteSpace(customPath)
+            ? customPath
+            : ResolveBundledGtcrnModelPath() ?? string.Empty;
+
+        // On Android, empty path instructs Kotlin `GtcrnModelBundler` to load the bundled APK asset.
+        if (string.IsNullOrWhiteSpace(effectivePath) && _androidHost == null)
         {
             IsFallbackToRnnoiseBannerVisible = SelectedTierOption?.Index is 1 or 2;
-            FallbackBannerMessage = "No external model path selected — running Tier 1 RNNoise so noise cancellation remains active.";
+            FallbackBannerMessage = "GTCRN .onnx weights not found — running Tier 1 RNNoise so noise cancellation remains active.";
             return;
         }
 
-        var loaded = _audioHost.LoadGtcrnModel(path, out var fellBack);
+        var loaded = _audioHost.LoadGtcrnModel(effectivePath, out var fellBack);
         IsFallbackToRnnoiseBannerVisible = fellBack || !loaded;
         FallbackBannerMessage = loaded && !fellBack
-            ? $"GTCRN ONNX model staged: {path}"
+            ? (string.IsNullOrWhiteSpace(customPath)
+                ? "Bundled MIT GTCRN ONNX model active (16 kHz, 257-bin complex STFT)."
+                : $"GTCRN ONNX model staged: {customPath}")
             : "GTCRN .onnx weights or ONNX Runtime unavailable — automatically fell back to Tier 1 RNNoise.";
     }
 
     public void ApplyStudioVoicePreset()
     {
+        VocalCompressorEnabled = true;
         EqEnabled = true;
         EqBand0Db = -2.0; // 100 Hz: trim low proximity/wind rumble
         EqBand1Db = -3.0; // 300 Hz: de-muddy nasal/boxy earbud coloration
         EqBand2Db = 0.0;  // 1 kHz: natural vocal core
-        EqBand3Db = 3.5;  // 3 kHz: vocal clarity & consonant presence
-        EqBand4Db = 3.5;  // 8 kHz: crisp broadcast air (shines at 32 kHz SWB / 48 kHz)
-        MakeupGainDb = 4.0;
+        EqBand3Db = 3.0;  // 3 kHz: vocal clarity & consonant presence
+        EqBand4Db = 2.0;  // 8 kHz: smooth broadcast air without over-boosting residual hiss
+        MakeupGainDb = 2.0; // pairs with Compressor's +2.5 dB auto-makeup for clean +4.5 dB presence
+    }
+
+    /// <summary>
+    /// One-click turnkey configuration for users who don't want to tune individual DSP knobs:
+    /// configures Tier 2 Bundled MIT GTCRN at 65% (31.4 dB limit + progressive post-filter),
+    /// 120 Hz wind HPF, gentle hysteresis gate, 0 ms Broadcast Vocal Compressor &amp; De-Esser,
+    /// refined Studio Voice EQ, optimal platform routing, and auto-starts Mic Studio if ready.
+    /// </summary>
+    public void ApplyRecommendedOneClickSetup(bool autoStartIfReady = true)
+    {
+        Bypass = false;
+        MonitorResidual = false;
+        HpfEnabled = true;
+        SuppressionStrengthPercent = 65.0; // 31.4 dB limit + engages GTCRN progressive post-filter against speech static
+
+        GateEnabled = true;
+        GateOpenThresholdDb = -40.0;
+        GateCloseThresholdDb = -46.0;
+        GateHoldMs = 100.0;
+        GateReleaseMs = 120.0;
+        GateFloorDb = -45.0;
+
+        ApplyStudioVoicePreset();
+
+        if (TierOptions.Count > 1)
+        {
+            SelectedTierOption = TierOptions[1]; // Tier 2 — Bundled MIT GTCRN
+        }
+
+        if (_androidHost != null)
+        {
+            RefreshAndroidCapabilities();
+            SelectedAndroidRoutingMode = IsShizukuReady
+                ? AndroidRoutingModeChoices.FirstOrDefault(x => x.Mode == AndroidMicRoutingMode.Tier1NonCallHybrid) ?? AndroidRoutingModeChoices[0]
+                : AndroidRoutingModeChoices.FirstOrDefault(x => x.Mode == AndroidMicRoutingMode.Tier0Local) ?? AndroidRoutingModeChoices[0];
+            AndroidExperimentalRawLeAudio = false;
+            AndroidExperimentalVoipMode = false;
+            AndroidForceClassicSco = false;
+            AndroidGracePeriodSec = 12;
+            PushAndroidRoutingConfig();
+        }
+        else
+        {
+            AutoStartOnConnect = true;
+            RefreshEndpoints();
+        }
+
+        PushParamsToHost();
+
+        if (autoStartIfReady && IsHostSupported && !IsEngineRunning)
+        {
+            var canAutoStart = _androidHost == null || IsShizukuReady || SelectedAndroidRoutingMode?.Mode == AndroidMicRoutingMode.Tier0Local;
+            if (canAutoStart)
+            {
+                StartEngine();
+            }
+        }
+
+        RecommendedSetupBannerMessage = _androidHost != null
+            ? (IsShizukuReady
+                ? "Recommended Broadcast Setup applied (Tier 2 GTCRN 65% + Vocal Compressor + Studio EQ + Shizuku 32 kHz Hybrid)."
+                : "Recommended Broadcast Setup applied (Tier 2 GTCRN 65% + Vocal Compressor + Studio EQ). Start Shizuku for system-wide Voice Recorder & Gemini routing.")
+            : "Recommended Broadcast Setup applied (Tier 2 GTCRN 65% + Vocal Compressor + Studio EQ + Auto-Start on Connect).";
+        IsRecommendedSetupBannerVisible = true;
     }
 
     public void ResetMicEq()
@@ -932,6 +1099,7 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
             GateReleaseMs = _settings.GateReleaseMs;
             GateFloorDb = _settings.GateFloorDb;
             EqEnabled = _settings.EqEnabled;
+            VocalCompressorEnabled = _settings.VocalCompressorEnabled;
             EqBand0Db = _settings.EqBand0Db;
             EqBand1Db = _settings.EqBand1Db;
             EqBand2Db = _settings.EqBand2Db;
@@ -1011,6 +1179,10 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
                 IsDfn3Selected = idx == 2;
                 if (idx == 0) IsFallbackToRnnoiseBannerVisible = false;
                 PushParamsToHost();
+                if (idx == 1 && _audioHost.IsSupported)
+                {
+                    ApplyGtcrnModelPath(GtcrnModelPath);
+                }
                 break;
             case nameof(GtcrnModelPath):
                 _settings.GtcrnModelPath = GtcrnModelPath;
@@ -1044,6 +1216,10 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
                 break;
             case nameof(EqEnabled):
                 _settings.EqEnabled = EqEnabled;
+                PushParamsToHost();
+                break;
+            case nameof(VocalCompressorEnabled):
+                _settings.VocalCompressorEnabled = VocalCompressorEnabled;
                 PushParamsToHost();
                 break;
             case nameof(EqBand0Db):
@@ -1125,7 +1301,8 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
             new MicStudioEqBandConfig(1000.0f, 1.0f, (float)EqBand2Db, true),
             new MicStudioEqBandConfig(3000.0f, 1.0f, (float)EqBand3Db, true),
             new MicStudioEqBandConfig(8000.0f, 0.707f, (float)EqBand4Db, true)
-        ]);
+        ],
+        VocalCompressorEnabled: VocalCompressorEnabled);
 
     private void PushParamsToHost()
     {
@@ -1158,6 +1335,8 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
     [Reactive] private bool _isSysFxDoubleDenoiseWarningActive;
     [Reactive] private bool _isFallbackToRnnoiseBannerVisible;
     [Reactive] private string _fallbackBannerMessage = string.Empty;
+    [Reactive] private bool _isRecommendedSetupBannerVisible;
+    [Reactive] private string _recommendedSetupBannerMessage = string.Empty;
 
     [Reactive] private bool _autoStartOnConnect;
     [Reactive] private MicStudioAudioEndpoint? _selectedCaptureEndpoint;
@@ -1185,6 +1364,7 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
     [Reactive] private double _gateFloorDb = -40.0;
 
     [Reactive] private bool _eqEnabled;
+    [Reactive] private bool _vocalCompressorEnabled;
     [Reactive] private double _eqBand0Db;
     [Reactive] private double _eqBand1Db;
     [Reactive] private double _eqBand2Db;
@@ -1220,8 +1400,14 @@ public partial class MicStudioPageViewModel : MainPageViewModelBase, IAppProfile
     [Reactive] private bool _supportsShizukuAudioPolicy;
     [Reactive] private bool _supportsA2dpCodecRestorer;
     [Reactive] private bool _supportsAuracastSettings;
+    [Reactive] private bool _isShizukuInstalled;
     [Reactive] private bool _isShizukuReady;
     [Reactive] private bool _canRequestShizukuPermission;
+    [Reactive] private bool _isDeveloperOptionsEnabled;
+    [Reactive] private bool _isWirelessDebuggingEnabled;
+    [Reactive] private bool _showPhoneOnlyShizukuWizard;
+    [Reactive] private string _shizukuWizardChecklistText = string.Empty;
+    [Reactive] private string _shizukuNextStepButtonLabel = "Setup Shizuku (Phone Only)";
     [Reactive] private bool _isConcurrentCaptureEnabled;
     [Reactive] private bool _showEnableConcurrentCaptureButton;
     [Reactive] private bool _isSppContentionWarningActive;

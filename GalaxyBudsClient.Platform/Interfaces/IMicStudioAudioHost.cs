@@ -38,6 +38,10 @@ public interface IAndroidMicStudioHost : IMicStudioAudioHost
         bool monitorEnabled);
     bool RequestShizukuPermission();
     bool OpenShizukuAppOrGuide();
+    bool OpenShizukuInstallPage() => OpenShizukuAppOrGuide();
+    bool IsDeveloperOptionsEnabled() => false;
+    bool IsWirelessDebuggingEnabled() => false;
+    bool OpenDeveloperOrDeviceInfoSettings() => false;
     bool OpenAuracastSettings();
     bool IsConcurrentCaptureServiceEnabled() => false;
     bool OpenConcurrentCaptureSettings() => false;

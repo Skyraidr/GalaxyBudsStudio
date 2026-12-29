@@ -67,8 +67,35 @@ public class AndroidPhase4Tests
             LastForceClassicSco = forceClassicSco;
             LastGracePeriodSec = gracePeriodSec;
         }
-        public bool RequestShizukuPermission() => true;
-        public bool OpenShizukuAppOrGuide() => true;
+        public bool DeveloperOptionsEnabled { get; set; }
+        public bool WirelessDebuggingEnabled { get; set; }
+        public int InstallShizukuCalls { get; private set; }
+        public int OpenDevOptionsCalls { get; private set; }
+        public int OpenShizukuCalls { get; private set; }
+        public int RequestPermissionCalls { get; private set; }
+
+        public bool RequestShizukuPermission()
+        {
+            RequestPermissionCalls++;
+            return true;
+        }
+        public bool OpenShizukuAppOrGuide()
+        {
+            OpenShizukuCalls++;
+            return true;
+        }
+        public bool OpenShizukuInstallPage()
+        {
+            InstallShizukuCalls++;
+            return true;
+        }
+        public bool IsDeveloperOptionsEnabled() => DeveloperOptionsEnabled;
+        public bool IsWirelessDebuggingEnabled() => WirelessDebuggingEnabled;
+        public bool OpenDeveloperOrDeviceInfoSettings()
+        {
+            OpenDevOptionsCalls++;
+            return true;
+        }
         public bool OpenAuracastSettings() => true;
         public string? StartLocalRecording()
         {
@@ -259,6 +286,7 @@ public class AndroidPhase4Tests
         original.MicStudio.AndroidA2dpPreferredCodec = 4; // LDAC
         original.MicStudio.AndroidA2dpPreferredSampleRate = 0x02;
         original.MicStudio.AndroidA2dpPreferredBitsPerSample = 0x02;
+        original.MicStudio.VocalCompressorEnabled = true;
         original.MicStudio.AndroidAbsoluteVolumeEnabled = false;
 
         var ctx = new SettingsSerializerContext();
@@ -266,6 +294,7 @@ public class AndroidPhase4Tests
         var restored = JsonSerializer.Deserialize(json, typeof(SettingsData), ctx) as SettingsData;
 
         restored.Should().NotBeNull();
+        restored!.MicStudio.VocalCompressorEnabled.Should().BeTrue();
         restored!.MicStudio.AndroidRoutingMode.Should().Be((int)AndroidMicRoutingMode.Tier1NonCallRawLe);
         restored.MicStudio.AndroidForceClassicSco.Should().BeTrue();
         restored.MicStudio.AndroidGracePeriodSec.Should().Be(18);
@@ -275,5 +304,53 @@ public class AndroidPhase4Tests
         restored.MicStudio.AndroidA2dpPreferredSampleRate.Should().Be(0x02);
         restored.MicStudio.AndroidA2dpPreferredBitsPerSample.Should().Be(0x02);
         restored.MicStudio.AndroidAbsoluteVolumeEnabled.Should().BeFalse();
+    }
+
+    [Test]
+    public void PhoneOnlyShizukuWizard_GuidesEveryStepWithoutPcAndAutoHidesWhenReady()
+    {
+        var host = new FakeAndroidMicStudioHost
+        {
+            Capabilities = new AndroidMicStudioCapabilities(
+                36, true, true, true, true, false,
+                AndroidShizukuState.NotInstalled, AndroidOemFamily.Samsung, "samsung", "hint"),
+            DeveloperOptionsEnabled = false,
+            WirelessDebuggingEnabled = false
+        };
+
+        using var vm = new MicStudioPageViewModel(host, new StubWatcher(), new MicStudioSettings(), []);
+
+        // Step 1: Not installed -> opens Shizuku install page
+        vm.ShowPhoneOnlyShizukuWizard.Should().BeTrue();
+        vm.ShizukuNextStepButtonLabel.Should().Contain("Install Shizuku");
+        vm.RunNextShizukuPhoneSetupStep();
+        host.InstallShizukuCalls.Should().Be(1);
+
+        // Step 2: Installed, Dev Options enabled, Wireless Debugging off -> opens Developer Options
+        host.Capabilities = host.Capabilities with { ShizukuState = AndroidShizukuState.NotRunning };
+        host.DeveloperOptionsEnabled = true;
+        vm.RefreshAndroidCapabilities();
+        vm.ShizukuNextStepButtonLabel.Should().Contain("Wireless Debugging");
+        vm.RunNextShizukuPhoneSetupStep();
+        host.OpenDevOptionsCalls.Should().Be(1);
+
+        // Step 3: Wireless Debugging on -> opens Shizuku directly to tap Start
+        host.WirelessDebuggingEnabled = true;
+        vm.RefreshAndroidCapabilities();
+        vm.ShizukuNextStepButtonLabel.Should().Contain("Open Shizuku");
+        vm.RunNextShizukuPhoneSetupStep();
+        host.OpenShizukuCalls.Should().Be(1);
+
+        // Step 4: Shizuku running, permission needed -> triggers 1-tap permission prompt
+        host.Capabilities = host.Capabilities with { ShizukuState = AndroidShizukuState.PermissionDenied };
+        vm.RefreshAndroidCapabilities();
+        vm.ShizukuNextStepButtonLabel.Should().Contain("Grant Shizuku");
+        vm.RunNextShizukuPhoneSetupStep();
+        host.RequestPermissionCalls.Should().Be(1);
+
+        // Ready: wizard auto-hides cleanly
+        host.Capabilities = host.Capabilities with { ShizukuState = AndroidShizukuState.Ready };
+        vm.RefreshAndroidCapabilities();
+        vm.ShowPhoneOnlyShizukuWizard.Should().BeFalse();
     }
 }

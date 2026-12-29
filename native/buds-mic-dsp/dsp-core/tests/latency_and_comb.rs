@@ -276,3 +276,78 @@ fn reconfigure_clears_overlap_state_cleanly_across_bt_rate_switches() {
         "Stale overlap leaked after reconfigure: max_residual={max_residual}"
     );
 }
+
+#[test]
+fn broadcast_vocal_compressor_and_deesser_add_zero_latency_and_shape_dynamics() {
+    use dsp_core::dynamics::BroadcastVocalProcessor;
+
+    // 1. Exact 0-sample delay check inside full pipeline
+    let mut dsp = DspPipeline::with_config(48_000, 48_000, EngineTier::Rnnoise);
+    let mut params = DspParams::default();
+    params.hpf_enabled = false;
+    params.bypass = true;
+    params.vocal_compressor_enabled = true;
+    dsp.snap_params(params);
+
+    let expected_lag = dsp.latency_samples();
+    let impulse_idx = 480 * 4;
+    let mut input = vec![0.0_f32; 480 * 10];
+    input[impulse_idx] = 0.6;
+    let mut output = vec![0.0_f32; input.len() + 480];
+    let written = dsp.process(&input, &mut output);
+    let (peak_idx, _) = output[..written]
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.abs().partial_cmp(&b.1.abs()).unwrap())
+        .unwrap();
+    assert_eq!(
+        peak_idx - impulse_idx,
+        expected_lag,
+        "BroadcastVocalProcessor must add exact 0 samples of latency"
+    );
+
+    // 2. Soft-knee compressor lifts quiet vocals (+2.5 dB makeup) while taming hot peaks
+    let mut proc = BroadcastVocalProcessor::new(48_000.0);
+    proc.set_enabled(true);
+    let measure_steady_rms = |p: &mut BroadcastVocalProcessor, freq_hz: f32, amp: f32| -> f32 {
+        p.reset();
+        let n = 48_000 / 2; // 500 ms
+        let mut sq = 0.0_f64;
+        let start = n / 2;
+        for i in 0..n {
+            let x = amp * (2.0 * PI * freq_hz * i as f32 / 48_000.0).sin();
+            let y = p.process_sample(x);
+            if i >= start {
+                sq += (y as f64) * (y as f64);
+            }
+        }
+        (sq / (n - start) as f64).sqrt() as f32
+    };
+
+    let quiet_in_amp = 0.02; // ~ -34 dBFS peak (well below -22 dBFS threshold)
+    let quiet_out_rms = measure_steady_rms(&mut proc, 400.0, quiet_in_amp);
+    let quiet_in_rms = quiet_in_amp / 2.0_f32.sqrt();
+    let quiet_gain_db = 20.0 * (quiet_out_rms / quiet_in_rms).log10();
+    assert!(
+        quiet_gain_db > 1.8 && quiet_gain_db < 3.0,
+        "Quiet vocal below threshold should receive ~+2.5 dB makeup gain, got {quiet_gain_db:.2} dB"
+    );
+
+    let loud_in_amp = 0.50; // ~ -6 dBFS peak (16 dB above threshold -> compressed)
+    let loud_out_rms = measure_steady_rms(&mut proc, 400.0, loud_in_amp);
+    let loud_in_rms = loud_in_amp / 2.0_f32.sqrt();
+    let loud_gain_db = 20.0 * (loud_out_rms / loud_in_rms).log10();
+    assert!(
+        loud_gain_db < quiet_gain_db - 6.0,
+        "Loud vocal peaks must be compressed significantly relative to quiet speech: loud={loud_gain_db:.2} dB vs quiet={quiet_gain_db:.2} dB"
+    );
+
+    // 3. Gentle split-band de-esser attenuates hot 7.5 kHz sibilance more than equal-level 400 Hz tone
+    let warm_rms = measure_steady_rms(&mut proc, 400.0, 0.20);
+    let sib_rms = measure_steady_rms(&mut proc, 7_500.0, 0.20);
+    let deess_diff_db = 20.0 * (sib_rms / warm_rms).log10();
+    assert!(
+        deess_diff_db < -1.0,
+        "Hot 7.5 kHz sibilance should be attenuated relative to 400 Hz fundamental, got {deess_diff_db:.2} dB"
+    );
+}

@@ -87,7 +87,8 @@ public sealed record MicStudioDspConfig(
     float MakeupGainDb,
     MicStudioEngineTier Tier,
     MicStudioGateConfig Gate,
-    MicStudioEqBandConfig[] EqBands);
+    MicStudioEqBandConfig[] EqBands,
+    bool VocalCompressorEnabled = false);
 
 public sealed record MicStudioTelemetrySnapshot(
     uint InputSampleRateHz,

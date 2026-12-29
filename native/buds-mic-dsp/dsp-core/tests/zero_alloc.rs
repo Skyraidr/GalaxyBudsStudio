@@ -42,6 +42,7 @@ fn assert_zero_alloc_in_process(mut dsp: DspPipeline, label: &str) {
     let mut params = DspParams::default();
     params.eq_enabled = true;
     params.eq_bands[1].gain_db = 3.0;
+    params.vocal_compressor_enabled = true;
     params.gate.enabled = true;
     params.makeup_gain_db = 4.0;
     dsp.set_params(params);

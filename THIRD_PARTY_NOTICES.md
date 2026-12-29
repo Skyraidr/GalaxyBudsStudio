@@ -11,7 +11,11 @@ All linked libraries, crates, and bundled assets must use GPL-3.0-compatible lic
   - URL: https://github.com/timschneeb/GalaxyBudsClient
 
 ## .NET / Avalonia Dependencies
-Inherited from upstream `GalaxyBudsClient` (`*.csproj` NuGet package references). Any new NuGet packages added in Phases 2–5 will be enumerated here before merging.
+Inherited from upstream `GalaxyBudsClient` (`*.csproj` NuGet package references), plus:
+- **`Microsoft.ML.OnnxRuntime` v1.20.1** (Windows dynamic ONNX Runtime for bundled Tier 2 GTCRN; NuGet-restored at build time, never committed as binaries)
+  - License: MIT
+  - Copyright: Microsoft Corporation
+  - URL: https://github.com/microsoft/onnxruntime
 
 ## Rust Native DSP Crates (`native/buds-mic-dsp`)
 - **`nnnoiseless` v0.5.2**
@@ -44,11 +48,18 @@ Inherited from upstream `GalaxyBudsClient` (`*.csproj` NuGet package references)
   - URL: https://crates.io/crates/jni
 
 ## Neural Model Weights
-*No model weights are bundled in Git (except RNNoise weights compiled inside `nnnoiseless` BSD-3-Clause).*
-- GTCRN (MIT) — optional external `.onnx` weights loaded at runtime via `buds_dsp_load_gtcrn_model`; falls back to Tier 1 RNNoise when absent (never committed to git)
-- DeepFilterNet3_ll — optional user-fetched runtime download (`feature = "dfn3"`, `buds_dsp_load_dfn3_model`) with explicit license prompt (never committed to git)
+- **RNNoise** (compiled inside `nnnoiseless` BSD-3-Clause)
+- **GTCRN (`gtcrn_simple.onnx`)** — Bundled MIT streaming neural speech enhancement weights (522 KB, 48.2K params, 16 kHz / 257-bin complex STFT; SHA-256 `b4718df6228e7bdf1a8a435cf98f838636eb2fd331acabf86ba87c5192ebcb87`)
+  - License: MIT
+  - Copyright: Xiaobin Rong & contributors
+  - URL: https://github.com/Xiaobin-Rong/gtcrn
+- **DeepFilterNet3_ll** — optional user-fetched runtime download (`feature = "dfn3"`, `buds_dsp_load_dfn3_model`) with explicit license prompt (never committed to git)
 
 ## Android Native & Shizuku Libraries (`android-shizuku-audio`)
+- **ONNX Runtime Android (`com.microsoft.onnxruntime:onnxruntime-android`) v1.22.0** *(Gradle-resolved at build time for Tier 2 GTCRN; 16 KB Android 16 page-aligned; never committed as binaries)*
+  - License: MIT
+  - Copyright: Microsoft Corporation
+  - URL: https://github.com/microsoft/onnxruntime
 - **Shizuku API (`dev.rikka.shizuku:api`, `dev.rikka.shizuku:provider`, `dev.rikka.shizuku:aidl`, `dev.rikka.shizuku:shared`) v13.1.5**
   - License: Apache-2.0
   - Copyright: RikkaApps & contributors

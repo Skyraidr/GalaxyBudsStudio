@@ -175,6 +175,7 @@ pub extern "system" fn Java_dev_galaxybudsstudio_shizukuaudio_dsp_NativeBudsDsp_
     monitor_residual: jboolean,
     hpf_enabled: jboolean,
     eq_enabled: jboolean,
+    vocal_compressor_enabled: jboolean,
     suppression_strength: jfloat,
     makeup_gain_db: jfloat,
     gate_enabled: jboolean,
@@ -229,7 +230,8 @@ pub extern "system" fn Java_dev_galaxybudsstudio_shizukuaudio_dsp_NativeBudsDsp_
             makeup_gain_db: makeup_gain_db.clamp(-12.0, 24.0),
             gate: BudsDspGateParamsC {
                 enabled: if gate_enabled != 0 { 1 } else { 0 },
-                _pad: [0; 3],
+                vocal_compressor_enabled: if vocal_compressor_enabled != 0 { 1 } else { 0 },
+                _pad: [0; 2],
                 open_threshold_db: gate_open_db,
                 close_threshold_db: gate_close_db,
                 hold_ms: gate_hold_ms,
@@ -481,4 +483,26 @@ pub extern "system" fn Java_dev_galaxybudsstudio_shizukuaudio_dsp_NativeBudsDsp_
         return 0;
     }
     unsafe { buds_dsp_get_latency_samples(ptr) as jint }
+}
+
+/// `NativeBudsDsp.nativeLastLoadError(handle: Long): String?`
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_galaxybudsstudio_shizukuaudio_dsp_NativeBudsDsp_nativeLastLoadError<'a>(
+    env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    handle: jlong,
+) -> JString<'a> {
+    let ptr = handle_from_jlong(handle);
+    if ptr.is_null() {
+        return JString::default();
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let h = unsafe { &*ptr };
+        let pipeline = unsafe { &*h.pipeline.get() };
+        match pipeline.last_load_error() {
+            Some(msg) => env.new_string(msg).unwrap_or_default(),
+            None => JString::default(),
+        }
+    }));
+    result.unwrap_or_default()
 }

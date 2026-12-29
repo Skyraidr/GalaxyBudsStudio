@@ -93,6 +93,7 @@ class LocalMicStudioEngine(private val context: Context) {
     private var captureSourceOverride: Int = MediaRecorder.AudioSource.VOICE_COMMUNICATION
 
     private val preWarmChimePending = AtomicBoolean(false)
+    private val pendingTierReconfigure = AtomicBoolean(false)
     private val activeSessionId = AtomicInteger(0)
 
     @Volatile
@@ -220,15 +221,47 @@ class LocalMicStudioEngine(private val context: Context) {
         return if (h != 0L) packet.applyTo(h) else NativeBudsDsp.STATUS_OK
     }
 
+    fun setModelPath(path: String?) {
+        if (!path.isNullOrBlank()) {
+            modelPath = path
+        }
+    }
+
+    fun reconfigureTier(engineTier: Int, path: String?): Boolean {
+        if (!path.isNullOrBlank()) {
+            modelPath = path
+        }
+        activeTier.set(engineTier)
+        val h = dspHandle.get()
+        if (h == 0L || !NativeBudsDsp.isLibraryLoaded) {
+            return false
+        }
+        if (running.get()) {
+            // Defer reconfigure onto the single audio thread to avoid racing nativeProcessDirectInt16.
+            pendingTierReconfigure.set(true)
+            return true
+        }
+        val rc = NativeBudsDsp.nativeReconfigure(h, activeSampleRateHz.get(), engineTier, modelPath)
+        fallbackToRnnoise.set(rc == NativeBudsDsp.STATUS_FALLBACK_RNNOISE)
+        lastParams.applyTo(h)
+        return rc == NativeBudsDsp.STATUS_OK
+    }
+
     fun loadGtcrnModel(path: String?): Boolean {
         modelPath = path
+        activeTier.set(1)
         val h = dspHandle.get()
         if (h == 0L || !NativeBudsDsp.isLibraryLoaded) {
             fallbackToRnnoise.set(path.isNullOrBlank())
-            return false
+            return !path.isNullOrBlank()
+        }
+        if (running.get()) {
+            pendingTierReconfigure.set(true)
+            return !path.isNullOrBlank()
         }
         val rc = NativeBudsDsp.nativeReconfigure(h, activeSampleRateHz.get(), 1, path)
         fallbackToRnnoise.set(rc != NativeBudsDsp.STATUS_OK)
+        lastParams.applyTo(h)
         return rc == NativeBudsDsp.STATUS_OK
     }
 
@@ -637,6 +670,10 @@ class LocalMicStudioEngine(private val context: Context) {
                         }
                     }
 
+                    if (pendingTierReconfigure.getAndSet(false)) {
+                        ensureDspHandle(effectiveSr, activeTier.get(), modelPath)
+                    }
+
                     val h = dspHandle.get()
                     val outSamples = if (h != 0L && NativeBudsDsp.isLibraryLoaded) {
                         NativeBudsDsp.nativeProcessDirectInt16(h, inDirect, outDirect, frames)
@@ -994,6 +1031,16 @@ class LocalMicStudioEngine(private val context: Context) {
         if (created == 0L) return false
         dspHandle.set(created)
         lastParams.applyTo(created)
+        if (tier == 1) {
+            val probe = FloatArray(NativeBudsDsp.METER_FLOAT_COUNT)
+            val rc = NativeBudsDsp.nativeReadMeters(created, probe)
+            val gtcrnLoaded = rc >= 5 && probe[4] > 0.5f
+            fallbackToRnnoise.set(!gtcrnLoaded)
+            val err = if (!gtcrnLoaded) NativeBudsDsp.nativeLastLoadError(created) else null
+            Log.i(TAG, "NativeBudsDsp GTCRN startup probe: loaded=$gtcrnLoaded, ortPreloaded=${NativeBudsDsp.isOnnxRuntimePreloaded}, ortPath=${NativeBudsDsp.onnxRuntimeDylibPath}, path=$path, err=$err")
+        } else {
+            fallbackToRnnoise.set(false)
+        }
         Log.i(TAG, "NativeBudsDsp handle initialized (sr=$sr, tier=$tier, abi=${NativeBudsDsp.nativeAbiVersion()})")
         return true
     }

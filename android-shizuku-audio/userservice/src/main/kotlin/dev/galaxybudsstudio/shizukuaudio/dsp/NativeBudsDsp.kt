@@ -1,5 +1,7 @@
 package dev.galaxybudsstudio.shizukuaudio.dsp
 
+import android.system.Os
+import dalvik.system.BaseDexClassLoader
 import java.nio.ByteBuffer
 
 /**
@@ -25,7 +27,35 @@ object NativeBudsDsp {
     var loadError: String? = null
         private set
 
+    @Volatile
+    var isOnnxRuntimePreloaded: Boolean = false
+        private set
+
+    @Volatile
+    var onnxRuntimeDylibPath: String? = null
+        private set
+
     init {
+        // Resolve the exact APK native lib path for `libonnxruntime.so` and export ORT_DYLIB_PATH
+        // before loading `libbuds_mic_dsp.so`. Works in BOTH the host app and Shizuku UID 2000.
+        try {
+            val resolved = (NativeBudsDsp::class.java.classLoader as? BaseDexClassLoader)
+                ?.findLibrary("onnxruntime")
+            if (!resolved.isNullOrBlank()) {
+                onnxRuntimeDylibPath = resolved
+                Os.setenv("ORT_DYLIB_PATH", resolved, true)
+            }
+        } catch (_: Throwable) {
+        }
+
+        // Preload ONNX Runtime so Rust `ort` resolves immediately with zero linker namespace friction.
+        try {
+            System.loadLibrary("onnxruntime")
+            isOnnxRuntimePreloaded = true
+        } catch (_: Throwable) {
+            isOnnxRuntimePreloaded = false
+        }
+
         try {
             System.loadLibrary("buds_mic_dsp")
             isLibraryLoaded = true
@@ -54,6 +84,7 @@ object NativeBudsDsp {
         monitorResidual: Boolean,
         hpfEnabled: Boolean,
         eqEnabled: Boolean,
+        vocalCompressorEnabled: Boolean,
         suppressionStrength: Float,
         makeupGainDb: Float,
         gateEnabled: Boolean,
@@ -88,6 +119,9 @@ object NativeBudsDsp {
 
     @JvmStatic
     external fun nativeGetLatencySamples(handle: Long): Int
+
+    @JvmStatic
+    external fun nativeLastLoadError(handle: Long): String?
 }
 
 data class DspParamPacket(
@@ -95,6 +129,7 @@ data class DspParamPacket(
     val monitorResidual: Boolean = false,
     val hpfEnabled: Boolean = true,
     val eqEnabled: Boolean = false,
+    val vocalCompressorEnabled: Boolean = false,
     val suppressionStrength: Float = 0.5f,
     val makeupGainDb: Float = 0.0f,
     val gateEnabled: Boolean = false,
@@ -114,6 +149,7 @@ data class DspParamPacket(
             monitorResidual = monitorResidual,
             hpfEnabled = hpfEnabled,
             eqEnabled = eqEnabled,
+            vocalCompressorEnabled = vocalCompressorEnabled,
             suppressionStrength = suppressionStrength.coerceIn(0f, 1f),
             makeupGainDb = makeupGainDb.coerceIn(-12f, 24f),
             gateEnabled = gateEnabled,

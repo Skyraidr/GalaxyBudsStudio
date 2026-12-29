@@ -18,6 +18,8 @@ public partial class MicStudioPage : UserControl
 
     private void OnToggleEngineClicked(object? sender, RoutedEventArgs e) => Vm?.ToggleEngine();
 
+    private void OnRecommendedSetupClicked(object? sender, RoutedEventArgs e) => Vm?.ApplyRecommendedOneClickSetup();
+
     private void OnRefreshEndpointsClicked(object? sender, RoutedEventArgs e) => Vm?.RefreshEndpoints();
 
     private async void OnOpenWizardClicked(object? sender, RoutedEventArgs e)
@@ -94,6 +96,10 @@ public partial class MicStudioPage : UserControl
     }
 
     private void OnGrantShizukuClicked(object? sender, RoutedEventArgs e) => Vm?.RequestShizukuPermission();
+
+    private void OnShizukuNextStepClicked(object? sender, RoutedEventArgs e) => Vm?.RunNextShizukuPhoneSetupStep();
+
+    private void OnOpenDeveloperOptionsClicked(object? sender, RoutedEventArgs e) => Vm?.OpenDeveloperOrDeviceInfoSettings();
 
     private void OnOpenShizukuClicked(object? sender, RoutedEventArgs e) => Vm?.OpenShizukuApp();
 

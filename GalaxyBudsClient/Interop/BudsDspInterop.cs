@@ -68,7 +68,7 @@ public struct BudsUtf8Buffer160
 public struct BudsDspGateParams
 {
     public byte Enabled;
-    private byte _pad0;
+    public byte VocalCompressorEnabled;
     private byte _pad1;
     private byte _pad2;
     public float OpenThresholdDb;
@@ -80,6 +80,7 @@ public struct BudsDspGateParams
     public static BudsDspGateParams Default => new()
     {
         Enabled = 0,
+        VocalCompressorEnabled = 0,
         OpenThresholdDb = -42.0f,
         CloseThresholdDb = -48.0f,
         HoldMs = 80.0f,

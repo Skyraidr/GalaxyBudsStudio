@@ -87,6 +87,8 @@ public class MicStudioSettings : ReactiveObject
     public double GateFloorDb { get => _gateFloorDb; set => this.RaiseAndSetIfChanged(ref _gateFloorDb, value); }
     private bool _eqEnabled;
     public bool EqEnabled { get => _eqEnabled; set => this.RaiseAndSetIfChanged(ref _eqEnabled, value); }
+    private bool _vocalCompressorEnabled;
+    public bool VocalCompressorEnabled { get => _vocalCompressorEnabled; set => this.RaiseAndSetIfChanged(ref _vocalCompressorEnabled, value); }
     private double _eqBand0Db;
     public double EqBand0Db { get => _eqBand0Db; set => this.RaiseAndSetIfChanged(ref _eqBand0Db, value); }
     private double _eqBand1Db;

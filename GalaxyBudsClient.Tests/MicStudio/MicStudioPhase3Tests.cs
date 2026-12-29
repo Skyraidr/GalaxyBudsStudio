@@ -336,15 +336,19 @@ public class MicStudioPhase3Tests
         using var vm = new MicStudioPageViewModel(host, watcher, new MicStudioSettings(), []);
 
         vm.EqEnabled = false;
+        vm.VocalCompressorEnabled = false;
         vm.ApplyStudioVoicePreset();
 
+        vm.VocalCompressorEnabled.Should().BeTrue();
         vm.EqEnabled.Should().BeTrue();
         vm.EqBand0Db.Should().Be(-2.0);
         vm.EqBand1Db.Should().Be(-3.0);
         vm.EqBand2Db.Should().Be(0.0);
-        vm.EqBand3Db.Should().Be(3.5);
-        vm.EqBand4Db.Should().Be(3.5);
-        vm.MakeupGainDb.Should().Be(4.0);
+        vm.EqBand3Db.Should().Be(3.0);
+        vm.EqBand4Db.Should().Be(2.0);
+        vm.MakeupGainDb.Should().Be(2.0);
+        host.LastConfig.Should().NotBeNull();
+        host.LastConfig!.VocalCompressorEnabled.Should().BeTrue();
 
         vm.ResetMicEq();
         vm.EqBand0Db.Should().Be(0.0);
@@ -352,5 +356,48 @@ public class MicStudioPhase3Tests
         vm.EqBand2Db.Should().Be(0.0);
         vm.EqBand3Db.Should().Be(0.0);
         vm.EqBand4Db.Should().Be(0.0);
+    }
+
+    [Test]
+    public void MicStudioPageViewModel_RecommendedOneClickSetup_ConfiguresOptimalLowStaticStackAndAutoStarts()
+    {
+        var host = new FakeAudioHost();
+        using var watcher = new FakeProfileWatcher();
+        using var vm = new MicStudioPageViewModel(host, watcher, new MicStudioSettings(), []);
+
+        vm.ApplyRecommendedOneClickSetup();
+
+        vm.Bypass.Should().BeFalse();
+        vm.MonitorResidual.Should().BeFalse();
+        vm.HpfEnabled.Should().BeTrue();
+        vm.SuppressionStrengthPercent.Should().Be(65.0);
+        vm.SelectedTierOption!.Index.Should().Be(1); // Bundled MIT GTCRN
+        vm.GateEnabled.Should().BeTrue();
+        vm.GateOpenThresholdDb.Should().Be(-40.0);
+        vm.GateCloseThresholdDb.Should().Be(-46.0);
+        vm.VocalCompressorEnabled.Should().BeTrue();
+        vm.EqEnabled.Should().BeTrue();
+        vm.EqBand3Db.Should().Be(3.0);
+        vm.EqBand4Db.Should().Be(2.0);
+        vm.MakeupGainDb.Should().Be(2.0);
+        vm.IsEngineRunning.Should().BeTrue("1-Click Recommended Setup should auto-arm Mic Studio when host is ready");
+        vm.IsRecommendedSetupBannerVisible.Should().BeTrue();
+        host.Started.Should().BeTrue();
+    }
+
+    [Test]
+    public void MicStudioPageViewModel_SelectingGtcrnTier_PropagatesTierAndResolvesBundledWeights()
+    {
+        var host = new FakeAudioHost();
+        using var watcher = new FakeProfileWatcher();
+        using var vm = new MicStudioPageViewModel(host, watcher, new MicStudioSettings(), []);
+
+        vm.SelectedTierOption = vm.TierOptions[1];
+
+        vm.IsGtcrnSelected.Should().BeTrue();
+        host.LastConfig.Should().NotBeNull();
+        host.LastConfig!.Tier.Should().Be(MicStudioEngineTier.Gtcrn);
+        MicStudioPageViewModel.ResolveBundledGtcrnModelPath().Should().NotBeNullOrWhiteSpace(
+            "Bundled MIT gtcrn_simple.onnx should be copied to build output next to the app");
     }
 }

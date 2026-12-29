@@ -210,7 +210,7 @@ public sealed class AndroidMicStudioAudioHost : IAndroidMicStudioHost
             var mid = JNIEnv.GetMethodID(
                 _facadeClass,
                 "updateDspParams",
-                "(ZZZZFFZFFFFF[FI)V");
+                "(ZZZZZFFZFFFFF[FI)V");
 
             var args = new JValue[]
             {
@@ -218,6 +218,7 @@ public sealed class AndroidMicStudioAudioHost : IAndroidMicStudioHost
                 new(config.MonitorResidual),
                 new(config.HpfEnabled),
                 new(config.EqEnabled),
+                new(config.VocalCompressorEnabled),
                 new(config.SuppressionStrength),
                 new(config.MakeupGainDb),
                 new(config.Gate.Enabled),
@@ -407,6 +408,14 @@ public sealed class AndroidMicStudioAudioHost : IAndroidMicStudioHost
     public bool RequestShizukuPermission() => CallBoolMethod("requestShizukuPermission");
 
     public bool OpenShizukuAppOrGuide() => CallBoolMethod("openShizukuOrSettings");
+
+    public bool OpenShizukuInstallPage() => CallBoolMethod("openShizukuInstallPage");
+
+    public bool IsDeveloperOptionsEnabled() => CallBoolMethod("isDeveloperOptionsEnabled");
+
+    public bool IsWirelessDebuggingEnabled() => CallBoolMethod("isWirelessDebuggingEnabled");
+
+    public bool OpenDeveloperOrDeviceInfoSettings() => CallBoolMethod("openDeveloperOrDeviceInfoSettings");
 
     public bool OpenAuracastSettings() => CallBoolMethod("openAuracastSettings");
 

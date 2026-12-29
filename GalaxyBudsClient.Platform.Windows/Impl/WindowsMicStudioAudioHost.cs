@@ -225,6 +225,7 @@ public sealed partial class WindowsMicStudioAudioHost : IMicStudioAudioHost
             Gate = new DspGateNative
             {
                 Enabled = config.Gate.Enabled ? (byte)1 : (byte)0,
+                VocalCompressorEnabled = config.VocalCompressorEnabled ? (byte)1 : (byte)0,
                 OpenThresholdDb = config.Gate.OpenThresholdDb,
                 CloseThresholdDb = config.Gate.CloseThresholdDb,
                 HoldMs = config.Gate.HoldMs,
@@ -383,7 +384,8 @@ public sealed partial class WindowsMicStudioAudioHost : IMicStudioAudioHost
     private struct DspGateNative
     {
         public byte Enabled;
-        private byte _p0, _p1, _p2;
+        public byte VocalCompressorEnabled;
+        private byte _p1, _p2;
         public float OpenThresholdDb;
         public float CloseThresholdDb;
         public float HoldMs;

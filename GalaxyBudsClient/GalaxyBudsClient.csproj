@@ -87,7 +87,11 @@
     
     <!-- Resources -->
     <ItemGroup>
-        <AvaloniaResource Include="Resources\**" />
+        <AvaloniaResource Include="Resources\**" Exclude="Resources\Models\**" />
+
+        <Content Include="Resources\Models\gtcrn_simple.onnx"
+                 Condition="Exists('Resources\Models\gtcrn_simple.onnx') And '$(IsAndroid)'!='true'"
+                 CopyToOutputDirectory="PreserveNewest" />
         
         <Compile Update="**\*.axaml.cs">
             <DependentUpon>%(Filename)</DependentUpon>

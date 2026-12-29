@@ -305,3 +305,23 @@ fn gtcrn_missing_model_falls_back_to_rnnoise_and_stft_identity_is_test_only() {
         "GTCRN STFT/iSTFT reconstruction error too large: {max_err}"
     );
 }
+
+#[test]
+fn gtcrn_real_bundled_onnx_loads_and_suppresses_when_ort_present() {
+    if std::env::var("ORT_DYLIB_PATH").ok().filter(|s| !s.is_empty()).is_none() {
+        return;
+    }
+    let model = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../GalaxyBudsClient/Resources/Models/gtcrn_simple.onnx");
+    assert!(model.exists(), "Bundled model missing at {}", model.display());
+
+    let mut dsp = DspPipeline::with_config(16_000, 16_000, EngineTier::Gtcrn);
+    let status = dsp.load_gtcrn_model(&model);
+    assert_eq!(
+        status,
+        PipelineStatus::Ok,
+        "Real GTCRN load failed: {:?}",
+        dsp.last_load_error()
+    );
+    assert_eq!(dsp.tier(), EngineTier::Gtcrn);
+}

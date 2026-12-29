@@ -33,7 +33,7 @@ use std::path::Path;
 
 use biquad::{Biquad, EqBandParams, FiveBandMicEq};
 use dfn3::Dfn3Enhancer;
-use dynamics::{HysteresisNoiseGate, NoiseGateParams, SafetyLimiter};
+use dynamics::{BroadcastVocalProcessor, HysteresisNoiseGate, NoiseGateParams, SafetyLimiter};
 use gtcrn::{GtcrnEnhancer, GTCRN_HOP_SIZE, GTCRN_SAMPLE_RATE};
 use resampler::PolyphaseResampler;
 use rnnoise::RnnoiseEnhancer;
@@ -101,6 +101,8 @@ pub struct DspParams {
     pub gate: NoiseGateParams,
     /// Enable 5-band parametric mic EQ.
     pub eq_enabled: bool,
+    /// Enable 0 ms Broadcast Vocal Compressor + Gentle Split-Band De-Esser.
+    pub vocal_compressor_enabled: bool,
     /// 5-band parametric mic EQ bands (Low-Shelf, 3x Peaking, High-Shelf).
     pub eq_bands: [EqBandParams; 5],
     /// Makeup gain in dB (`-12.0 ..= 24.0`), followed by `-1 dBFS` safety limiter.
@@ -116,6 +118,7 @@ impl Default for DspParams {
             hpf_enabled: true,
             gate: NoiseGateParams::default(),
             eq_enabled: false,
+            vocal_compressor_enabled: false,
             eq_bands: FiveBandMicEq::DEFAULT_BANDS,
             makeup_gain_db: 0.0,
         }
@@ -159,6 +162,7 @@ pub struct DspPipeline {
     comfort_noise: ComfortNoiseFloor,
     gate: HysteresisNoiseGate,
     mic_eq: FiveBandMicEq,
+    vocal_processor: BroadcastVocalProcessor,
     limiter: SafetyLimiter,
     telemetry: TelemetryAnalyzer,
 
@@ -313,6 +317,8 @@ impl DspPipeline {
         gate.set_params(params.gate);
         let mut mic_eq = FiveBandMicEq::new(output_sample_rate as f32);
         mic_eq.update(params.eq_enabled, &params.eq_bands);
+        let mut vocal_processor = BroadcastVocalProcessor::new(output_sample_rate as f32);
+        vocal_processor.set_enabled(params.vocal_compressor_enabled);
         let mut limiter = SafetyLimiter::new(output_sample_rate as f32);
         limiter.set_makeup_gain_db(params.makeup_gain_db);
         let mut telemetry = TelemetryAnalyzer::new(output_sample_rate);
@@ -356,6 +362,7 @@ impl DspPipeline {
             comfort_noise,
             gate,
             mic_eq,
+            vocal_processor,
             limiter,
             telemetry,
             hpf_scratch: [0.0; MAX_CHUNK_IN],
@@ -615,6 +622,8 @@ impl DspPipeline {
         });
         self.gate.set_params(params.gate);
         self.mic_eq.update(params.eq_enabled, &params.eq_bands);
+        self.vocal_processor
+            .set_enabled(params.vocal_compressor_enabled);
         self.limiter.set_makeup_gain_db(params.makeup_gain_db);
     }
 
@@ -661,6 +670,7 @@ impl DspPipeline {
         self.comfort_noise.reset();
         self.gate.reset();
         self.mic_eq.reset();
+        self.vocal_processor.reset();
         self.limiter.reset();
         self.telemetry.reset();
         self.enh_in_len = 0;
@@ -822,13 +832,14 @@ impl DspPipeline {
             .process(&self.dry_enh_scratch[..hop], &mut self.dry_out_scratch);
         let count = n_out.min(n_dry_out);
 
-        // Stage 5b: Noise Gate -> 5-Band Mic EQ -> Makeup Gain & -1 dBFS Safety Limiter
-        // + Stage 6: Telemetry Analyzer.
+        // Stage 5b: Noise Gate -> 5-Band Mic EQ -> Broadcast Vocal Compressor/De-Esser
+        // -> Makeup Gain & -1 dBFS Safety Limiter + Stage 6: Telemetry Analyzer.
         for i in 0..count {
             let mut s = self.post_out_scratch[i];
             if !monitor_residual {
                 s = self.gate.process_sample(s, vad);
                 s = self.mic_eq.process_sample(s);
+                s = self.vocal_processor.process_sample(s);
                 s = self.limiter.process_sample(s);
             }
             self.post_out_scratch[i] = s;
